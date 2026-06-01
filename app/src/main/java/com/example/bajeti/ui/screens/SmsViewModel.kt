@@ -5,7 +5,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.clerk.api.Clerk
 import com.clerk.api.network.serialization.ClerkResult
+import com.example.bajeti.data.Account
 import com.example.bajeti.data.ApiClient
+import com.example.bajeti.data.CreateAccountRequest
 import com.example.bajeti.data.SmsImportResult
 import com.example.bajeti.data.SmsPreferences
 import com.example.bajeti.data.SmsRepository
@@ -15,6 +17,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+sealed interface AccountSetupState {
+    object Hidden : AccountSetupState
+    data class Creating(
+        val sender: String,
+        val name: String,
+        val isLoading: Boolean = false,
+        val error: String? = null,
+    ) : AccountSetupState
+    data class PickingExisting(
+        val sender: String,
+        val pendingName: String,
+        val accounts: List<Account> = emptyList(),
+        val isLoading: Boolean = false,
+        val error: String? = null,
+    ) : AccountSetupState
+}
 
 data class SmsUiState(
     val isCheckingPermission: Boolean = true,
@@ -27,6 +46,7 @@ data class SmsUiState(
     val lastResult: SmsImportResult? = null,
     val lastResultSender: String? = null,
     val showSenderPicker: Boolean = false,
+    val accountSetup: AccountSetupState = AccountSetupState.Hidden,
 )
 
 class SmsViewModel(application: Application) : AndroidViewModel(application) {
@@ -68,11 +88,111 @@ class SmsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showSenderPicker = false) }
     }
 
-    fun addSender(sender: String) {
-        viewModelScope.launch {
-            prefs.addSender(sender)
-            _uiState.update { it.copy(showSenderPicker = false) }
+    fun onSenderSelected(sender: String) {
+        _uiState.update {
+            it.copy(
+                showSenderPicker = false,
+                accountSetup = AccountSetupState.Creating(sender = sender, name = sender),
+            )
         }
+    }
+
+    fun updateAccountSetupName(name: String) {
+        val current = _uiState.value.accountSetup as? AccountSetupState.Creating ?: return
+        _uiState.update { it.copy(accountSetup = current.copy(name = name)) }
+    }
+
+    fun confirmCreateAccount() {
+        val creating = _uiState.value.accountSetup as? AccountSetupState.Creating ?: return
+        val name = creating.name.trim()
+        if (name.isEmpty()) return
+        _uiState.update { it.copy(accountSetup = creating.copy(name = name, isLoading = true, error = null)) }
+        viewModelScope.launch {
+            val token = getJwtToken()
+            if (token == null) {
+                _uiState.update { state ->
+                    (state.accountSetup as? AccountSetupState.Creating)?.let { c ->
+                        state.copy(accountSetup = c.copy(isLoading = false, error = "Not signed in"))
+                    } ?: state
+                }
+                return@launch
+            }
+            try {
+                val account = ApiClient.summaryApi.createAccount("Bearer $token", CreateAccountRequest(name))
+                prefs.addSender(creating.sender)
+                prefs.saveDefaultAccountId(creating.sender, account.id)
+                _uiState.update { it.copy(accountSetup = AccountSetupState.Hidden) }
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    (state.accountSetup as? AccountSetupState.Creating)?.let { c ->
+                        state.copy(accountSetup = c.copy(isLoading = false, error = e.message ?: "Failed to create account"))
+                    } ?: state
+                }
+            }
+        }
+    }
+
+    fun switchToPickExisting() {
+        val creating = _uiState.value.accountSetup as? AccountSetupState.Creating ?: return
+        _uiState.update {
+            it.copy(
+                accountSetup = AccountSetupState.PickingExisting(
+                    sender = creating.sender,
+                    pendingName = creating.name,
+                    isLoading = true,
+                )
+            )
+        }
+        viewModelScope.launch {
+            val token = getJwtToken()
+            if (token == null) {
+                _uiState.update { state ->
+                    (state.accountSetup as? AccountSetupState.PickingExisting)?.let { p ->
+                        state.copy(accountSetup = p.copy(isLoading = false, error = "Not signed in"))
+                    } ?: state
+                }
+                return@launch
+            }
+            try {
+                val accounts = ApiClient.summaryApi.getAccounts("Bearer $token")
+                _uiState.update { state ->
+                    (state.accountSetup as? AccountSetupState.PickingExisting)?.let { p ->
+                        state.copy(accountSetup = p.copy(accounts = accounts, isLoading = false))
+                    } ?: state
+                }
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    (state.accountSetup as? AccountSetupState.PickingExisting)?.let { p ->
+                        state.copy(accountSetup = p.copy(isLoading = false, error = e.message ?: "Failed to load accounts"))
+                    } ?: state
+                }
+            }
+        }
+    }
+
+    fun switchToCreateNew() {
+        val picking = _uiState.value.accountSetup as? AccountSetupState.PickingExisting ?: return
+        _uiState.update {
+            it.copy(
+                accountSetup = AccountSetupState.Creating(
+                    sender = picking.sender,
+                    name = picking.pendingName,
+                )
+            )
+        }
+    }
+
+    fun confirmPickExistingAccount(accountId: String) {
+        val picking = _uiState.value.accountSetup as? AccountSetupState.PickingExisting ?: return
+        viewModelScope.launch {
+            prefs.addSender(picking.sender)
+            prefs.saveDefaultAccountId(picking.sender, accountId)
+            _uiState.update { it.copy(accountSetup = AccountSetupState.Hidden) }
+        }
+    }
+
+    fun dismissAccountSetup() {
+        _uiState.update { it.copy(accountSetup = AccountSetupState.Hidden) }
     }
 
     fun removeSender(sender: String) {

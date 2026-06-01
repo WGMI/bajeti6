@@ -15,6 +15,7 @@ import com.example.bajeti.data.SmsPreferences
 import com.example.bajeti.data.SmsRepository
 import com.example.bajeti.data.smsDataStore
 import com.google.gson.Gson
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,12 +39,18 @@ internal suspend fun refreshWidgetData(context: Context) {
     val textSize = widgetPrefs.getString("text_size", "medium") ?: "medium"
     Log.d(TAG, "refresh: settings → balance=$showBalance breakdown=$showBreakdown sms=$showSms textSize=$textSize")
 
-    val token: String? = try {
-        when (val r = Clerk.auth.getToken()) {
-            is ClerkResult.Success -> r.value
-            else -> null
-        }
-    } catch (_: Exception) { null }
+    // Retry up to 3 times — the Clerk session may need a moment to hydrate on cold start.
+    var token: String? = null
+    for (attempt in 1..3) {
+        token = try {
+            when (val r = Clerk.auth.getToken()) {
+                is ClerkResult.Success -> r.value
+                else -> null
+            }
+        } catch (_: Exception) { null }
+        if (token != null) break
+        if (attempt < 3) delay(1_000L)
+    }
     Log.d(TAG, "refresh: token ${if (token != null) "✓ obtained" else "✗ not signed in"}")
 
     var balance = 0.0

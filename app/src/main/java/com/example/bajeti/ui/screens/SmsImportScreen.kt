@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -111,9 +112,26 @@ fun SmsImportScreen(
     if (uiState.showSenderPicker) {
         SenderPickerDialog(
             available = uiState.allSenders.filter { it !in uiState.watchedSenders },
-            onSelect = viewModel::addSender,
+            onSelect = viewModel::onSenderSelected,
             onDismiss = viewModel::dismissSenderPicker,
         )
+    }
+
+    when (val setup = uiState.accountSetup) {
+        is AccountSetupState.Creating -> CreateAccountDialog(
+            state = setup,
+            onNameChange = viewModel::updateAccountSetupName,
+            onSave = viewModel::confirmCreateAccount,
+            onUseExisting = viewModel::switchToPickExisting,
+            onDismiss = viewModel::dismissAccountSetup,
+        )
+        is AccountSetupState.PickingExisting -> PickExistingAccountDialog(
+            state = setup,
+            onPickAccount = viewModel::confirmPickExistingAccount,
+            onBack = viewModel::switchToCreateNew,
+            onDismiss = viewModel::dismissAccountSetup,
+        )
+        AccountSetupState.Hidden -> Unit
     }
 
     uiState.lastResult?.let { result ->
@@ -541,6 +559,189 @@ private fun ResultRow(label: String, value: Int) {
     ) {
         Text(label, fontSize = 13.sp, color = TextSecondary)
         Text(value.toString(), fontSize = 13.sp, color = TextPrimary, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun CreateAccountDialog(
+    state: AccountSetupState.Creating,
+    onNameChange: (String) -> Unit,
+    onSave: () -> Unit,
+    onUseExisting: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    "Set Up Account",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Transactions from ${state.sender} will be recorded to this account.",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(16.dp))
+                OutlinedTextField(
+                    value = state.name,
+                    onValueChange = onNameChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Account name", fontSize = 12.sp) },
+                    singleLine = true,
+                    enabled = !state.isLoading,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedIndicatorColor = TealPrimary,
+                        unfocusedIndicatorColor = DividerColor,
+                        focusedContainerColor = SurfaceWhite,
+                        unfocusedContainerColor = SurfaceWhite,
+                        cursorColor = TealPrimary,
+                    ),
+                )
+                if (state.error != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(state.error, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss, enabled = !state.isLoading) {
+                        Text("Cancel", color = TextSecondary, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = onUseExisting, enabled = !state.isLoading) {
+                        Text("Use Existing", color = TealPrimary, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Button(
+                        onClick = onSave,
+                        enabled = !state.isLoading && state.name.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        if (state.isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = SurfaceWhite,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Text("Save", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickExistingAccountDialog(
+    state: AccountSetupState.PickingExisting,
+    onPickAccount: (String) -> Unit,
+    onBack: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        ) {
+            Column(modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)) {
+                Text(
+                    "Choose Account",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Select a default account for ${state.sender}.",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                when {
+                    state.isLoading -> Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(32.dp),
+                            color = TealPrimary,
+                            strokeWidth = 3.dp,
+                        )
+                    }
+                    state.error != null -> Text(
+                        state.error,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
+                    state.accounts.isEmpty() -> Text(
+                        "No accounts found. Create a new one instead.",
+                        fontSize = 13.sp,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
+                    else -> LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                        items(state.accounts, key = { it.id }) { account ->
+                            HorizontalDivider(color = DividerColor)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPickAccount(account.id) }
+                                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .background(TealSurface, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Default.Email,
+                                        contentDescription = null,
+                                        tint = TealPrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(account.name, fontSize = 14.sp, color = TextPrimary)
+                                    if (account.isDefault) {
+                                        Text("Default", fontSize = 11.sp, color = TextSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = DividerColor)
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text("Back", color = TealPrimary)
+                }
+            }
+        }
     }
 }
 

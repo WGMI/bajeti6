@@ -89,10 +89,11 @@ private fun formatMessageTime(timestampMs: Long): String {
     val sameDay = msgCal.get(Calendar.DATE) == now.get(Calendar.DATE) &&
             msgCal.get(Calendar.MONTH) == now.get(Calendar.MONTH) &&
             msgCal.get(Calendar.YEAR) == now.get(Calendar.YEAR)
-    return if (sameDay) {
-        SimpleDateFormat("h:mm a", Locale.US).format(msgCal.time)
-    } else {
-        SimpleDateFormat("MMM d • h:mm a", Locale.US).format(msgCal.time)
+    val sameYear = msgCal.get(Calendar.YEAR) == now.get(Calendar.YEAR)
+    return when {
+        sameDay -> SimpleDateFormat("h:mm a", Locale.US).format(msgCal.time)
+        sameYear -> SimpleDateFormat("MMM d • h:mm a", Locale.US).format(msgCal.time)
+        else -> SimpleDateFormat("MMM d, yyyy", Locale.US).format(msgCal.time)
     }
 }
 

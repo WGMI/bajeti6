@@ -239,6 +239,10 @@ class SenderDetailViewModel(
             }
             val newCursor = prefs.getCursor(sender)
             prefs.pruneDismissedIds(sender, newCursor)
+            // The cursor now covers all messages from the start date window, so clear the start date
+            // to let the cursor act as the authoritative filter and empty the list correctly.
+            val importSucceeded = result.error == null && result.found > 0
+            if (importSucceeded) prefs.clearStartDate(sender)
             val refreshed = repo.loadNewMessages(sender)
             _uiState.update {
                 it.copy(
@@ -246,6 +250,7 @@ class SenderDetailViewModel(
                     importProgress = null,
                     importResult = result,
                     messages = refreshed,
+                    startDateMillis = if (importSucceeded) -1L else it.startDateMillis,
                 )
             }
         }
@@ -260,6 +265,10 @@ class SenderDetailViewModel(
             prefs.saveStartDate(sender, millis)
             _uiState.update { it.copy(startDateMillis = millis, isLoading = true) }
             val messages = repo.loadNewMessages(sender)
+            Log.d(TAG, "setStartDate: sender=$sender startDate=$millis filteredCount=${messages.size}")
+            messages.forEach { msg ->
+                Log.d(TAG, "  msg id=${msg.id} ts=${msg.timestampMillis} body=${msg.body}")
+            }
             _uiState.update { it.copy(messages = messages, isLoading = false) }
         }
     }

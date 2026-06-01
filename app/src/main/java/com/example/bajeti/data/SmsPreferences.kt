@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -81,6 +82,18 @@ class SmsPreferences(private val dataStore: DataStore<Preferences>) {
                 it.toLongOrNull()?.let { id -> id > upToCursor } == true
             }
             if (pruned.isEmpty()) prefs.remove(key) else prefs[key] = pruned
+        }
+    }
+
+    private fun defaultAccountKey(sender: String) =
+        stringPreferencesKey("default_account_${normalizeSender(sender)}")
+
+    suspend fun getDefaultAccountId(sender: String): String? =
+        dataStore.data.first()[defaultAccountKey(sender)]
+
+    suspend fun saveDefaultAccountId(sender: String, accountId: String) {
+        dataStore.edit { prefs ->
+            prefs[defaultAccountKey(sender)] = accountId
         }
     }
 }

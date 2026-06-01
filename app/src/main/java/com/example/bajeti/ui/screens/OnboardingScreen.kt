@@ -19,7 +19,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,7 +32,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.bajeti.ui.theme.AppBackground
-import com.example.bajeti.ui.theme.DividerColor
 import com.example.bajeti.ui.theme.SurfaceWhite
 import com.example.bajeti.ui.theme.TealPrimary
 import com.example.bajeti.ui.theme.TextPrimary
@@ -118,16 +116,6 @@ fun OnboardingScreen(
                     selected = uiState.selectedCurrency,
                     options = uiState.options.currency,
                     onSelect = viewModel::selectCurrency,
-                )
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = DividerColor)
-                Spacer(Modifier.height(12.dp))
-                PreferenceDropdown(
-                    label = "Theme",
-                    selected = uiState.selectedTheme,
-                    options = uiState.options.theme,
-                    onSelect = viewModel::selectTheme,
-                    displayTransform = { it.replaceFirstChar { c -> c.uppercase() } },
                 )
             }
         }

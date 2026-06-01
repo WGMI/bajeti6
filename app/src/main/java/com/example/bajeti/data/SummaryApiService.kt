@@ -99,11 +99,14 @@ private class RetryInterceptor(private val maxAttempts: Int = 3) : Interceptor {
         var attempt = 0
         var lastResponse: Response? = null
         while (attempt < maxAttempts) {
-            if (attempt > 0) Thread.sleep(1000L shl (attempt - 1)) // 1s, 2s
+            if (attempt > 0) {
+                lastResponse?.close()
+                lastResponse = null
+                Thread.sleep(1000L shl (attempt - 1)) // 1s, 2s
+            }
             try {
                 val response = chain.proceed(chain.request())
                 if (response.code < 500) return response
-                lastResponse?.close()
                 lastResponse = response
             } catch (e: IOException) {
                 if (attempt == maxAttempts - 1) throw e

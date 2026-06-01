@@ -203,8 +203,8 @@ private data class WTextSizes(
 
 private fun wTextSizes(size: String) = when (size) {
     "small" -> WTextSizes(18, 10, 10, 11, 10, 14)
-    "large" -> WTextSizes(22, 12, 12, 13, 12, 16)
-    else    -> WTextSizes(20, 11, 11, 12, 11, 15)
+    "large" -> WTextSizes(24, 13, 13, 14, 13, 18)
+    else    -> WTextSizes(22, 12, 12, 13, 12, 16)  // medium (default)
 }
 
 // ── Root composable ───────────────────────────────────────────────────────────
@@ -286,16 +286,16 @@ private fun WidgetHeader(ts: WTextSizes) {
                 Box(
                     modifier = GlanceModifier
                         .clickable(actionStartActivity(Intent(context, WidgetConfigActivity::class.java)))
-                        .padding(4.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("⚙", style = TextStyle(color = cp(C_White), fontSize = ts.header.sp))
                 }
-                Spacer(GlanceModifier.width(4.dp))
+                Spacer(GlanceModifier.width(2.dp))
                 Box(
                     modifier = GlanceModifier
                         .clickable(actionRunCallback<RefreshCallback>())
-                        .padding(4.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("↺", style = TextStyle(color = cp(C_White), fontSize = ts.header.sp))
