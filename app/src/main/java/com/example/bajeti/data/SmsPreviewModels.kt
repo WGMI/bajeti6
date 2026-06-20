@@ -7,13 +7,61 @@ data class SmsPreviewRequest(
 
 data class PreviewTransaction(
     val amount: Double,
+    val transactionCharges: Double = 0.0,
     val categoryId: String?,
     val date: String,
     val notes: String,
     val type: String,
-    val smsCounterparty: String?,
-    val smsCounterpartyKey: String?,
+    val smsCounterparty: String? = null,
+    val smsCounterpartyKey: String? = null,
+    /** Single-leg SMS transfer (typically Wallet). */
+    val accountId: String? = null,
+    val accountName: String? = null,
+    /** Paired transfer (e.g. Wallet → Savings from counterparty rule). */
+    val fromAccountId: String? = null,
+    val fromAccountName: String? = null,
+    val toAccountId: String? = null,
+    val toAccountName: String? = null,
 )
+
+/** Account fields for POST/PATCH — matches MOBILE-API transfer vs income/expense shapes. */
+data class TransactionAccountFields(
+    val accountId: String? = null,
+    val fromAccountId: String? = null,
+    val toAccountId: String? = null,
+)
+
+fun resolveTransactionAccountFields(
+    type: String,
+    accountId: String?,
+    fromAccountId: String?,
+    toAccountId: String?,
+): TransactionAccountFields = when (type) {
+    "transfer" -> TransactionAccountFields(
+        fromAccountId = fromAccountId,
+        toAccountId = toAccountId,
+    )
+    else -> TransactionAccountFields(accountId = accountId)
+}
+
+fun PreviewTransaction.initialTransferFromId(): String? = fromAccountId ?: accountId
+
+fun PreviewTransaction.initialTransferFromName(): String? = fromAccountName ?: accountName
+
+fun PreviewTransaction.initialTransferToId(): String? = toAccountId
+
+fun PreviewTransaction.initialTransferToName(): String? = toAccountName
+
+/** Transfers are always saved as a pair and therefore require two distinct accounts. */
+fun canSaveTransferPreview(
+    fromAccountId: String?,
+    toAccountId: String?,
+    preview: PreviewTransaction,
+): Boolean {
+    val from = fromAccountId ?: preview.initialTransferFromId()
+    val to = toAccountId ?: preview.initialTransferToId()
+    return !from.isNullOrBlank() && !to.isNullOrBlank() && from != to
+}
 
 data class SmsPreviewResponse(
     val status: String,
@@ -35,7 +83,8 @@ data class CreateTransactionRequest(
     val date: String,
     val notes: String,
     val type: String,
-    val idempotencyKey: String,
+    val idempotencyKey: String? = null,
+    val transactionCharges: Double? = null,
     val accountId: String? = null,
     val fromAccountId: String? = null,
     val toAccountId: String? = null,
@@ -43,6 +92,12 @@ data class CreateTransactionRequest(
 
 data class CreateTransactionResponse(
     val id: String,
+    val amount: Double? = null,
+    val categoryId: String? = null,
+    val date: String? = null,
+    val notes: String? = null,
+    val type: String? = null,
+    val transactionCharges: Double? = null,
     val status: String,
     val message: String? = null,
 )
@@ -53,6 +108,7 @@ data class UpdateTransactionRequest(
     val date: String,
     val notes: String,
     val type: String,
+    val transactionCharges: Double? = null,
     val accountId: String? = null,
     val fromAccountId: String? = null,
     val toAccountId: String? = null,

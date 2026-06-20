@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -39,12 +39,14 @@ import androidx.navigation.compose.rememberNavController
 import com.example.bajeti.auth.AppAuthState
 import com.example.bajeti.auth.AuthScreenState
 import com.example.bajeti.auth.AuthViewModel
+import com.example.bajeti.ui.screens.AccountsScreen
 import com.example.bajeti.ui.screens.EmailVerificationScreen
 import com.example.bajeti.ui.screens.LoginScreen
 import com.example.bajeti.ui.screens.SignUpScreen
 import com.example.bajeti.ui.screens.OnboardingScreen
 import com.example.bajeti.ui.screens.OverviewScreen
 import com.example.bajeti.ui.screens.SenderDetailScreen
+import com.example.bajeti.ui.screens.MoreScreen
 import com.example.bajeti.ui.screens.SettingsScreen
 import com.example.bajeti.ui.screens.SmsImportScreen
 import com.example.bajeti.ui.screens.TrendsScreen
@@ -59,14 +61,14 @@ private sealed class BottomTab(val route: String, val label: String, val icon: I
     object Overview : BottomTab("overview", "Overview", Icons.Filled.Dashboard)
     object Transactions : BottomTab("trends", "Transactions", Icons.Filled.ReceiptLong)
     object SmsImport : BottomTab("sms_import", "SMS Import", Icons.Filled.Sms)
-    object Settings : BottomTab("settings", "Settings", Icons.Filled.Settings)
+    object More : BottomTab("more", "More", Icons.Filled.MoreHoriz)
 }
 
 private val bottomTabs = listOf(
     BottomTab.Overview,
     BottomTab.Transactions,
     BottomTab.SmsImport,
-    BottomTab.Settings,
+    BottomTab.More,
 )
 
 @Composable
@@ -158,8 +160,8 @@ private fun MainScreen() {
                             restoreState = true
                         }
                     },
-                    onNavigateToSettings = {
-                        navController.navigate(BottomTab.Settings.route) {
+                    onNavigateToMore = {
+                        navController.navigate(BottomTab.More.route) {
                             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                             launchSingleTop = true
                             restoreState = true
@@ -175,7 +177,18 @@ private fun MainScreen() {
                 )
             }
             composable(BottomTab.Transactions.route) { TrendsScreen() }
-            composable(BottomTab.Settings.route) { SettingsScreen() }
+            composable(BottomTab.More.route) {
+                MoreScreen(
+                    onNavigateToSettings = { navController.navigate("settings") },
+                    onNavigateToAccounts = { navController.navigate("accounts") },
+                )
+            }
+            composable("settings") {
+                SettingsScreen(onBack = { navController.popBackStack() })
+            }
+            composable("accounts") {
+                AccountsScreen(onBack = { navController.popBackStack() })
+            }
             composable("sms_sender/{sender}") { backStackEntry ->
                 val sender = Uri.decode(backStackEntry.arguments?.getString("sender") ?: "")
                 SenderDetailScreen(

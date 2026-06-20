@@ -1,7 +1,5 @@
 package com.example.bajeti.data
 
-import com.google.gson.annotations.SerializedName
-
 data class Period(
     val label: String,
     val dateRange: String,
@@ -22,8 +20,14 @@ data class TrendEntry(
 )
 
 data class CategoryExpense(
-    val category: String?,
+    val categoryId: String? = null,
+    val categoryName: String? = null,
     val amount: Double,
+)
+
+data class TransactionCategoryRef(
+    val id: String,
+    val name: String,
 )
 
 data class SummaryResponse(
@@ -51,21 +55,28 @@ data class Account(
 data class Transaction(
     val id: String,
     val amount: Double,
-    @SerializedName("categoryName")
-    val category: String?,
-    val categoryId: String?,
+    val categoryId: String? = null,
+    val categoryName: String? = null,
+    val category: TransactionCategoryRef? = null,
     val date: String,
-    val notes: String?,
+    val notes: String? = null,
     val type: String,
-    val accountId: String?,
-    val accountName: String?,
-    val transferGroupId: String?,
-    val transferLeg: String?,
-    val counterAccountId: String?,
-    val counterAccountName: String?,
-    val smsCounterparty: String?,
-    val smsCounterpartyKey: String?,
+    val transactionCharges: Double = 0.0,
+    val accountId: String? = null,
+    val accountName: String? = null,
+    val transferGroupId: String? = null,
+    val transferLeg: String? = null,
+    val counterAccountId: String? = null,
+    val counterAccountName: String? = null,
+    val smsCounterparty: String? = null,
+    val smsCounterpartyKey: String? = null,
 )
+
+val Transaction.displayCategoryName: String?
+    get() = categoryName?.takeIf { it.isNotBlank() } ?: category?.name
+
+fun Transaction.expenseTotal(): Double =
+    if (type == "expense") amount + transactionCharges else amount
 
 data class TransactionsResponse(
     val transactions: List<Transaction>,

@@ -39,7 +39,18 @@ class SmsPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun saveCursor(sender: String, id: Long) {
         dataStore.edit { prefs ->
-            prefs[longPreferencesKey("cursor_${normalizeSender(sender)}")] = id
+            val key = longPreferencesKey("cursor_${normalizeSender(sender)}")
+            if (id <= -1L) prefs.remove(key) else prefs[key] = id
+        }
+    }
+
+    /** Clears cursor, start date, and dismissed IDs so all messages appear unimported locally. */
+    suspend fun resetImportState(sender: String) {
+        dataStore.edit { prefs ->
+            val norm = normalizeSender(sender)
+            prefs.remove(longPreferencesKey("cursor_$norm"))
+            prefs.remove(longPreferencesKey("start_date_$norm"))
+            prefs.remove(dismissedKey(sender))
         }
     }
 

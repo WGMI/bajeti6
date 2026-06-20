@@ -8,6 +8,7 @@ import com.clerk.api.network.serialization.ClerkResult
 import com.example.bajeti.data.Account
 import com.example.bajeti.data.ApiClient
 import com.example.bajeti.data.CreateAccountRequest
+import com.example.bajeti.data.apiErrorMessage
 import com.example.bajeti.data.SmsImportResult
 import com.example.bajeti.data.SmsPreferences
 import com.example.bajeti.data.SmsRepository
@@ -73,6 +74,17 @@ class SmsViewModel(application: Application) : AndroidViewModel(application) {
         if (granted) refreshSenders()
     }
 
+    fun refreshSyncCursors() {
+        viewModelScope.launch {
+            val senders = _uiState.value.watchedSenders
+            if (senders.isEmpty()) return@launch
+            val cursors = buildMap {
+                senders.forEach { sender -> put(sender, prefs.getCursor(sender)) }
+            }
+            _uiState.update { it.copy(syncCursors = cursors) }
+        }
+    }
+
     private fun refreshSenders() {
         viewModelScope.launch {
             _uiState.update { it.copy(allSenders = repo.loadSenders()) }
@@ -125,7 +137,7 @@ class SmsViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 _uiState.update { state ->
                     (state.accountSetup as? AccountSetupState.Creating)?.let { c ->
-                        state.copy(accountSetup = c.copy(isLoading = false, error = e.message ?: "Failed to create account"))
+                        state.copy(accountSetup = c.copy(isLoading = false, error = e.apiErrorMessage("Failed to create account")))
                     } ?: state
                 }
             }
@@ -163,7 +175,7 @@ class SmsViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 _uiState.update { state ->
                     (state.accountSetup as? AccountSetupState.PickingExisting)?.let { p ->
-                        state.copy(accountSetup = p.copy(isLoading = false, error = e.message ?: "Failed to load accounts"))
+                        state.copy(accountSetup = p.copy(isLoading = false, error = e.apiErrorMessage("Failed to load accounts")))
                     } ?: state
                 }
             }
@@ -221,6 +233,7 @@ class SmsViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            if (result.error == null) repo.finishImport(sender)
             val newCursor = prefs.getCursor(sender)
             _uiState.update { state ->
                 state.copy(
@@ -232,6 +245,63 @@ class SmsViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    fun importAllSenders() {
+        val senders = _uiState.value.watchedSenders.toList().sorted()
+        if (senders.isEmpty() || _uiState.value.importingFor.isNotEmpty()) return
+        viewModelScope.launch {
+            val token = getJwtToken() ?: run {
+                _uiState.update {
+                    it.copy(
+                        lastResult = SmsImportResult(error = "Not signed in"),
+                        lastResultSender = "All senders",
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { it.copy(importingFor = senders.toSet()) }
+
+            var aggregated = SmsImportResult()
+            val updatedCursors = _uiState.value.syncCursors.toMutableMap()
+            for (sender in senders) {
+                val result = repo.importSender(sender, token) { done, total ->
+                    _uiState.update { state ->
+                        state.copy(importProgress = state.importProgress + (sender to "Batch $done / $total"))
+                    }
+                }
+                if (result.error == null) repo.finishImport(sender)
+                aggregated = aggregated + result
+                updatedCursors[sender] = prefs.getCursor(sender)
+            }
+
+            _uiState.update { state ->
+                state.copy(
+                    importingFor = emptySet(),
+                    importProgress = emptyMap(),
+                    syncCursors = updatedCursors,
+                    lastResult = aggregated,
+                    lastResultSender = "All senders",
+                )
+            }
+        }
+    }
+
+    private operator fun SmsImportResult.plus(other: SmsImportResult): SmsImportResult {
+        val errors = listOfNotNull(error, other.error).distinct()
+        return SmsImportResult(
+            found = found + other.found,
+            batchCount = batchCount + other.batchCount,
+            created = created + other.created,
+            duplicates = duplicates + other.duplicates,
+            ignored = ignored + other.ignored,
+            failed = failed + other.failed,
+            error = when {
+                errors.isEmpty() -> null
+                errors.size == 1 -> errors.single()
+                else -> errors.joinToString("; ")
+            },
+        )
     }
 
     fun dismissResult() {

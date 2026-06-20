@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -96,7 +97,7 @@ import com.example.bajeti.ui.theme.TextTertiary
 private val LogoutRed = Color(0xFFEF4444)
 private val LogoutRedLight = Color(0xFFFEF2F2)
 
-private data class DeleteConflictState(
+internal data class DeleteConflictState(
     val category: SmsCategory,
     val transactionCount: Int,
 )
@@ -106,7 +107,10 @@ private data class DeleteConflictState(
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
+fun SettingsScreen(
+    viewModel: SettingsViewModel = viewModel(),
+    onBack: (() -> Unit)? = null,
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -133,10 +137,6 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
         ActivityResultContracts.RequestPermission()
     ) { granted -> hasSmsPermission = granted }
     var showSmsRationale by remember { mutableStateOf(false) }
-
-    // ── Category manager ────────────────────────────────────────────────────
-    // null = closed, "income" or "expense" = open for that type
-    var categoryManagerType by remember { mutableStateOf<String?>(null) }
 
     // ── SMS rationale dialog ────────────────────────────────────────────────
     if (showSmsRationale) {
@@ -165,21 +165,6 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
         )
     }
 
-    // ── Category manager dialog ─────────────────────────────────────────────
-    categoryManagerType?.let { type ->
-        CategoryManagerDialog(
-            type = type,
-            categories = uiState.categories.filter { it.type == type },
-            isSaving = uiState.isSavingCategory,
-            onCreate = { name, t, onDone -> viewModel.createCategory(name, t, onDone) },
-            onUpdate = { id, name, t, onDone -> viewModel.updateCategory(id, name, t, onDone) },
-            onDelete = { id, onConflict, onDone -> viewModel.deleteCategory(id, onConflict, onDone) },
-            onDeleteWithReassign = { id, rid, onDone -> viewModel.deleteCategoryWithReassign(id, rid, onDone) },
-            onDeleteAndTransactions = { id, onDone -> viewModel.deleteCategoryAndTransactions(id, onDone) },
-            onDismiss = { categoryManagerType = null },
-        )
-    }
-
     // ── Main layout ─────────────────────────────────────────────────────────
     Column(
         modifier = Modifier
@@ -193,28 +178,21 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                 .fillMaxWidth()
                 .background(SurfaceWhite)
                 .padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Bajeti", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .background(TealPrimary, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = TealPrimary,
+                    )
+                }
             }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SurfaceWhite)
-                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
-        ) {
-            Text("Settings", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-            Text("Manage your preferences and secure your account.", fontSize = 13.sp, color = TextSecondary)
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Settings", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Text("Manage your preferences and secure your account.", fontSize = 13.sp, color = TextSecondary)
+            }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -275,40 +253,6 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                     selected = uiState.selectedCurrency,
                     options = uiState.options.currency,
                     onSelect = viewModel::selectCurrency,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        // ── CATEGORIES ───────────────────────────────────────────────────────
-        Text(
-            "CATEGORIES",
-            fontSize = 11.sp, color = TextTertiary, fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-        )
-
-        Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        ) {
-            Column {
-                CategoryTypeRow(
-                    label = "Income",
-                    count = uiState.categories.count { it.type == "income" },
-                    dotColor = TealPrimary,
-                    loading = uiState.categoriesLoading,
-                    onClick = { categoryManagerType = "income" },
-                )
-                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(horizontal = 16.dp))
-                CategoryTypeRow(
-                    label = "Expense",
-                    count = uiState.categories.count { it.type == "expense" },
-                    dotColor = LogoutRed,
-                    loading = uiState.categoriesLoading,
-                    onClick = { categoryManagerType = "expense" },
                 )
             }
         }
@@ -455,7 +399,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun CategoryTypeRow(
+internal fun CategoryTypeRow(
     label: String,
     count: Int,
     dotColor: Color,
@@ -497,7 +441,7 @@ private fun CategoryTypeRow(
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun CategoryManagerDialog(
+internal fun CategoryManagerDialog(
     type: String,
     categories: List<SmsCategory>,          // pre-filtered to this type
     isSaving: Boolean,
@@ -824,7 +768,7 @@ private fun CategoryManagerDialog(
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun CategoryEditDialog(
+internal fun CategoryEditDialog(
     title: String,
     name: String,
     type: String,

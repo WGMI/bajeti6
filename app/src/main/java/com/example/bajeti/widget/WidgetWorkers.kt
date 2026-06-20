@@ -147,9 +147,10 @@ class ImportSenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWork
 
         val smsPrefs = SmsPreferences(context.smsDataStore)
         val repo = SmsRepository(context, smsPrefs, ApiClient.smsApi)
-        repo.importSender(sender, token) { done, total ->
+        val result = repo.importSender(sender, token) { done, total ->
             Log.d(TAG, "ImportSenderWorker: '$sender' batch $done/$total")
         }
+        if (result.error == null) repo.finishImport(sender)
 
         Log.d(TAG, "ImportSenderWorker: done, refreshing")
         refreshWidgetData(context)
@@ -186,9 +187,10 @@ class ImportAllWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
         watchedSenders.forEachIndexed { idx, sender ->
             Log.d(TAG, "ImportAllWorker: importing '$sender' (${idx + 1}/${watchedSenders.size})")
             try {
-                repo.importSender(sender, token) { done, total ->
+                val result = repo.importSender(sender, token) { done, total ->
                     Log.d(TAG, "ImportAllWorker: '$sender' batch $done/$total")
                 }
+                if (result.error == null) repo.finishImport(sender)
             } catch (e: Exception) {
                 Log.w(TAG, "ImportAllWorker: '$sender' failed → ${e.message}")
             }

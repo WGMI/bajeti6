@@ -71,8 +71,18 @@ import com.example.bajeti.data.CreateCategoryRequest
 import com.example.bajeti.data.CreateTransactionRequest
 import com.example.bajeti.data.SmsCategory
 import com.example.bajeti.data.SmsPreviewRequest
+import com.example.bajeti.data.apiErrorMessage
+import com.example.bajeti.data.initialTransferFromId
+import com.example.bajeti.data.initialTransferFromName
+import com.example.bajeti.data.initialTransferToId
+import com.example.bajeti.data.initialTransferToName
+import com.example.bajeti.data.resolveTransactionAccountFields
+import com.example.bajeti.data.logSmsPreviewError
+import com.example.bajeti.data.logSmsPreviewRequest
+import com.example.bajeti.data.logSmsPreviewResponse
 import com.example.bajeti.data.Transaction
 import com.example.bajeti.data.UpdateTransactionRequest
+import com.example.bajeti.data.displayCategoryName
 import com.example.bajeti.ui.theme.AppBackground
 import com.example.bajeti.ui.theme.DividerColor
 import com.example.bajeti.ui.theme.ExpenseRed
@@ -84,7 +94,6 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
-import java.util.UUID
 
 @Composable
 internal fun TransactionFormDialog(
@@ -110,8 +119,18 @@ internal fun TransactionFormDialog(
     var type by remember { mutableStateOf(existing?.type ?: "expense") }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
     var date by remember { mutableStateOf(existing?.date ?: todayString()) }
-    var selectedCategoryId by remember { mutableStateOf(existing?.categoryId) }
-    var selectedCategoryName by remember { mutableStateOf(existing?.category) }
+    var selectedCategoryId by remember {
+        mutableStateOf(existing?.categoryId ?: existing?.category?.id)
+    }
+    var selectedCategoryName by remember { mutableStateOf(existing?.displayCategoryName) }
+    var transactionCharges by remember {
+        mutableStateOf(
+            existing?.transactionCharges?.let {
+                if (it % 1.0 == 0.0) it.toLong().toString() else it.toString()
+            } ?: ""
+        )
+    }
+    var smsIdempotencyKey by remember { mutableStateOf<String?>(null) }
     var categories by remember { mutableStateOf<List<SmsCategory>>(emptyList()) }
     var loadingCategories by remember { mutableStateOf(true) }
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
@@ -182,8 +201,8 @@ internal fun TransactionFormDialog(
             }
             if (token != null) {
                 categories = ApiClient.summaryApi.getCategories("Bearer $token")
-                if (existing?.categoryId == null && existing?.category != null) {
-                    categories.find { it.name == existing.category }?.let {
+                if (selectedCategoryId == null && existing?.displayCategoryName != null) {
+                    categories.find { it.name == existing.displayCategoryName }?.let {
                         selectedCategoryId = it.id
                         selectedCategoryName = it.name
                     }
@@ -197,8 +216,10 @@ internal fun TransactionFormDialog(
         }
     }
 
-    // Clear category and account selections when type changes
+    // Clear category and account selections when the user changes type (not on initial load / SMS paste)
+    var previousType by remember { mutableStateOf(type) }
     LaunchedEffect(type) {
+        if (previousType == type) return@LaunchedEffect
         val currentCatType = categories.find { it.id == selectedCategoryId }?.type
         if (selectedCategoryId != null && currentCatType != type) {
             selectedCategoryId = null
@@ -207,12 +228,14 @@ internal fun TransactionFormDialog(
         if (type == "transfer") {
             selectedAccountId = null
             selectedAccountName = null
+            transactionCharges = ""
         } else {
             selectedFromAccountId = null
             selectedFromAccountName = null
             selectedToAccountId = null
             selectedToAccountName = null
         }
+        previousType = type
     }
 
     // ── Date picker ─────────────────────────────────────────────────────────
@@ -257,13 +280,16 @@ internal fun TransactionFormDialog(
                             isPreviewing = false
                             return@launch
                         }
+                        val request = SmsPreviewRequest(
+                            message = smsText,
+                            timestamp = System.currentTimeMillis(),
+                        )
+                        logSmsPreviewRequest(request)
                         val response = ApiClient.smsApi.previewSms(
                             authorization = "Bearer $token",
-                            request = SmsPreviewRequest(
-                                message = smsText,
-                                timestamp = System.currentTimeMillis(),
-                            ),
+                            request = request,
                         )
+                        logSmsPreviewResponse(response)
                         when (response.status) {
                             "ignored" -> {
                                 previewError = response.reason ?: "Could not parse this SMS as a transaction"
@@ -272,7 +298,9 @@ internal fun TransactionFormDialog(
                                 val preview = response.preview!!
                                 // Populate form fields
                                 amount = preview.amount.toBigDecimal().stripTrailingZeros().toPlainString()
+                                previousType = type
                                 type = preview.type
+                                previousType = preview.type
                                 date = preview.date
                                 notes = preview.notes
                                 if (preview.categoryId != null) {
@@ -283,6 +311,26 @@ internal fun TransactionFormDialog(
                                     selectedCategoryId = null
                                     selectedCategoryName = null
                                 }
+                                if (preview.type == "transfer") {
+                                    transactionCharges = ""
+                                    selectedAccountId = null
+                                    selectedAccountName = null
+                                    selectedFromAccountId = preview.initialTransferFromId()
+                                    selectedFromAccountName = preview.initialTransferFromName()
+                                        ?: accounts.find { it.id == preview.initialTransferFromId() }?.name
+                                    selectedToAccountId = preview.initialTransferToId()
+                                    selectedToAccountName = preview.initialTransferToName()
+                                        ?: accounts.find { it.id == preview.initialTransferToId() }?.name
+                                } else {
+                                    transactionCharges = preview.transactionCharges.let { charges ->
+                                        if (charges % 1.0 == 0.0) charges.toLong().toString() else charges.toString()
+                                    }
+                                    selectedFromAccountId = null
+                                    selectedFromAccountName = null
+                                    selectedToAccountId = null
+                                    selectedToAccountName = null
+                                }
+                                smsIdempotencyKey = response.smsIdempotencyKey
                                 showPasteSms = false
                                 previewError = null
                             }
@@ -291,7 +339,8 @@ internal fun TransactionFormDialog(
                             }
                         }
                     } catch (e: Exception) {
-                        previewError = e.message ?: "Preview failed"
+                        logSmsPreviewError("preview failed", e)
+                        previewError = e.apiErrorMessage("Could not preview SMS")
                     } finally {
                         isPreviewing = false
                     }
@@ -502,6 +551,33 @@ internal fun TransactionFormDialog(
 
                 Spacer(Modifier.height(12.dp))
 
+                if (type != "transfer") {
+                    FormFieldLabel("Transaction fees (optional)")
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(AppBackground, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        if (transactionCharges.isEmpty()) {
+                            Text("0", fontSize = 13.sp, color = TextSecondary)
+                        }
+                        BasicTextField(
+                            value = transactionCharges,
+                            onValueChange = { v ->
+                                if (v.matches(Regex("""^\d*\.?\d*$"""))) transactionCharges = v
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 13.sp, color = TextPrimary),
+                            cursorBrush = SolidColor(TealPrimary),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
                 // Account picker(s) — single for income/expense, from/to for transfer
                 if (type == "transfer") {
                     FormFieldLabel("From Account")
@@ -576,6 +652,20 @@ internal fun TransactionFormDialog(
                     Spacer(Modifier.height(8.dp))
                     Text(saveError, fontSize = 12.sp, color = ExpenseRed)
                 }
+                if (
+                    type == "transfer" &&
+                    !canSaveTransferFromForm(
+                        fromAccountId = selectedFromAccountId,
+                        toAccountId = selectedToAccountId,
+                    )
+                ) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Choose two different accounts for the transfer.",
+                        fontSize = 12.sp,
+                        color = ExpenseRed,
+                    )
+                }
 
                 Spacer(Modifier.height(20.dp))
 
@@ -595,6 +685,13 @@ internal fun TransactionFormDialog(
                         onClick = {
                             val amt = amount.toDoubleOrNull() ?: return@Button
                             val catId = selectedCategoryId ?: return@Button
+                            val charges = transactionCharges.toDoubleOrNull() ?: 0.0
+                            val accountFields = resolveTransactionAccountFields(
+                                type = type,
+                                accountId = selectedAccountId,
+                                fromAccountId = selectedFromAccountId,
+                                toAccountId = selectedToAccountId,
+                            )
                             if (isEditMode) {
                                 onEdit?.invoke(
                                     UpdateTransactionRequest(
@@ -603,9 +700,10 @@ internal fun TransactionFormDialog(
                                         date = date,
                                         notes = notes,
                                         type = type,
-                                        accountId = if (type != "transfer") selectedAccountId else null,
-                                        fromAccountId = if (type == "transfer") selectedFromAccountId else null,
-                                        toAccountId = if (type == "transfer") selectedToAccountId else null,
+                                        transactionCharges = if (type != "transfer") charges else null,
+                                        accountId = accountFields.accountId,
+                                        fromAccountId = accountFields.fromAccountId,
+                                        toAccountId = accountFields.toAccountId,
                                     )
                                 )
                             } else {
@@ -616,10 +714,11 @@ internal fun TransactionFormDialog(
                                         date = date,
                                         notes = notes,
                                         type = type,
-                                        idempotencyKey = UUID.randomUUID().toString(),
-                                        accountId = if (type != "transfer") selectedAccountId else null,
-                                        fromAccountId = if (type == "transfer") selectedFromAccountId else null,
-                                        toAccountId = if (type == "transfer") selectedToAccountId else null,
+                                        idempotencyKey = smsIdempotencyKey,
+                                        transactionCharges = if (type != "transfer") charges else null,
+                                        accountId = accountFields.accountId,
+                                        fromAccountId = accountFields.fromAccountId,
+                                        toAccountId = accountFields.toAccountId,
                                     )
                                 )
                             }
@@ -627,7 +726,10 @@ internal fun TransactionFormDialog(
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
                         enabled = !isSaving && amount.isNotBlank() && selectedCategoryId != null &&
-                            (type != "transfer" || (selectedFromAccountId != null && selectedToAccountId != null)),
+                            (type != "transfer" || canSaveTransferFromForm(
+                                fromAccountId = selectedFromAccountId,
+                                toAccountId = selectedToAccountId,
+                            )),
                     ) {
                         if (isSaving) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
@@ -1094,3 +1196,12 @@ private fun todayString(): String {
     val cal = Calendar.getInstance()
     return "%04d-%02d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
 }
+
+/** The API persists every transfer as two linked legs, so both accounts are required. */
+private fun canSaveTransferFromForm(
+    fromAccountId: String?,
+    toAccountId: String?,
+): Boolean =
+    !fromAccountId.isNullOrBlank() &&
+        !toAccountId.isNullOrBlank() &&
+        fromAccountId != toAccountId

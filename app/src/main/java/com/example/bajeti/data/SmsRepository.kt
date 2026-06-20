@@ -40,6 +40,48 @@ class SmsRepository(
         return if (dismissed.isEmpty()) messages else messages.filter { it.id !in dismissed }
     }
 
+    /** Timestamp of the last SMS message covered by the import cursor, or -1 if none. */
+    suspend fun getLastImportedTimestamp(sender: String): Long {
+        val cursorId = prefs.getCursor(sender)
+        if (cursorId <= -1L) return -1L
+        return getMessageTimestamp(cursorId) ?: -1L
+    }
+
+    /**
+     * Moves the cursor to just before [startAtMillis] so messages from that date onward
+     * appear as new again (for re-scan) while still respecting the cursor after import.
+     */
+    suspend fun rewindCursorForStartDate(sender: String, startAtMillis: Long) {
+        val projection = arrayOf(Telephony.Sms._ID)
+        val cursor = context.contentResolver.query(
+            Telephony.Sms.CONTENT_URI,
+            projection,
+            "${Telephony.Sms.ADDRESS} = ? AND ${Telephony.Sms.DATE} < ?",
+            arrayOf(sender, startAtMillis.toString()),
+            "${Telephony.Sms._ID} DESC",
+        )
+        val idBefore = cursor?.use { if (it.moveToFirst()) it.getLong(0) else -1L } ?: -1L
+        prefs.saveCursor(sender, idBefore)
+    }
+
+    suspend fun finishImport(sender: String) {
+        val newCursor = prefs.getCursor(sender)
+        prefs.pruneDismissedIds(sender, newCursor)
+    }
+
+    private fun getMessageTimestamp(id: Long): Long? {
+        val cursor = context.contentResolver.query(
+            Telephony.Sms.CONTENT_URI,
+            arrayOf(Telephony.Sms.DATE),
+            "${Telephony.Sms._ID} = ?",
+            arrayOf(id.toString()),
+            null,
+        ) ?: return null
+        return cursor.use {
+            if (it.moveToFirst()) it.getLong(0) else null
+        }
+    }
+
     fun loadSenders(): List<String> {
         val projection = arrayOf(Telephony.Sms.ADDRESS)
         val cursor = context.contentResolver.query(
@@ -70,9 +112,7 @@ class SmsRepository(
         val selectionParts = mutableListOf("${Telephony.Sms.ADDRESS} = ?")
         val selectionArgs = mutableListOf(sender)
 
-        // When a start date is set, show all messages from that date regardless of the cursor
-        // so previously-imported messages reappear in the list. Cursor only applies without a date floor.
-        if (afterId > -1L && startAtMillis <= -1L) {
+        if (afterId > -1L) {
             selectionParts.add("${Telephony.Sms._ID} > ?")
             selectionArgs.add(afterId.toString())
         }
@@ -118,6 +158,7 @@ class SmsRepository(
 
         if (messages.isEmpty()) return SmsImportResult(found = 0)
 
+        val accountId = prefs.getDefaultAccountId(sender)
         val batches = messages.chunked(BATCH_SIZE)
         var totalCreated = 0
         var totalDuplicates = 0
@@ -130,6 +171,7 @@ class SmsRepository(
                     authorization = "Bearer $token",
                     request = SmsBulkRequest(
                         messages = batch.map { it.body },
+                        accountId = accountId,
                         timestamp = batch.last().timestampMillis,
                     ),
                 )

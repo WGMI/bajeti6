@@ -63,6 +63,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.bajeti.data.CategoryExpense
 import com.example.bajeti.data.MonthStats
 import com.example.bajeti.data.Transaction
+import com.example.bajeti.data.displayCategoryName
+import com.example.bajeti.data.expenseTotal
 import com.example.bajeti.ui.theme.AppBackground
 import com.example.bajeti.ui.theme.DividerColor
 import com.example.bajeti.ui.theme.ExpenseRed
@@ -115,7 +117,7 @@ internal fun categoryEmoji(category: String?): String = when {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToSettings: () -> Unit = {}, viewModel: OverviewViewModel = viewModel()) {
+fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToMore: () -> Unit = {}, viewModel: OverviewViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
@@ -128,9 +130,9 @@ fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToSettings: () -> Unit =
             onCreate = { req ->
                 isSavingTx = true
                 txSaveError = null
-                viewModel.createTransaction(req) { success ->
+                viewModel.createTransaction(req) { success, error ->
                     isSavingTx = false
-                    if (success) showAddDialog = false else txSaveError = "Failed to create transaction"
+                    if (success) showAddDialog = false else txSaveError = error ?: "Failed to create transaction"
                 }
             },
             onDismiss = { showAddDialog = false; txSaveError = null },
@@ -162,7 +164,7 @@ fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToSettings: () -> Unit =
                 .fillMaxSize()
                 .background(AppBackground),
         ) {
-            stickyHeader { OverviewTopBar(onNavigateToSettings = onNavigateToSettings) }
+            stickyHeader { OverviewTopBar(onNavigateToMore = onNavigateToMore) }
 
             if (uiState.isLoading) {
                 item { LoadingState() }
@@ -240,7 +242,7 @@ private fun ErrorState(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun OverviewTopBar(onNavigateToSettings: () -> Unit = {}) {
+private fun OverviewTopBar(onNavigateToMore: () -> Unit = {}) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -254,10 +256,10 @@ private fun OverviewTopBar(onNavigateToSettings: () -> Unit = {}) {
             modifier = Modifier
                 .size(36.dp)
                 .background(TealPrimary, CircleShape)
-                .clickable(onClick = onNavigateToSettings),
+                .clickable(onClick = onNavigateToMore),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.Person, contentDescription = "Settings", tint = Color.White, modifier = Modifier.size(20.dp))
+            Icon(Icons.Filled.Person, contentDescription = "More", tint = Color.White, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -401,10 +403,10 @@ private fun CategorySquareCard(cat: CategoryExpense, currency: String) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Text(categoryEmoji(cat.category), fontSize = 22.sp)
+            Text(categoryEmoji(cat.categoryName), fontSize = 22.sp)
             Spacer(Modifier.height(4.dp))
             Text(
-                cat.category ?: "Other",
+                cat.categoryName ?: "Other",
                 fontSize = 10.sp,
                 color = TextSecondary,
                 textAlign = TextAlign.Center,
@@ -500,9 +502,10 @@ private fun TransactionRow(tx: Transaction, currency: String, onClick: () -> Uni
     }
     val amountText = when (tx.type) {
         "income" -> "+${formatCurrency(tx.amount, currency)}"
-        "expense" -> "-${formatCurrency(tx.amount, currency)}"
+        "expense" -> "-${formatCurrency(tx.expenseTotal(), currency)}"
         else -> formatCurrency(tx.amount, currency)
     }
+    val categoryLabel = tx.displayCategoryName
 
     Row(
         modifier = Modifier
@@ -517,7 +520,7 @@ private fun TransactionRow(tx: Transaction, currency: String, onClick: () -> Uni
                 .background(AppBackground, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(categoryEmoji(tx.category ?: displayName), fontSize = 20.sp)
+            Text(categoryEmoji(categoryLabel ?: displayName), fontSize = 20.sp)
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -529,7 +532,17 @@ private fun TransactionRow(tx: Transaction, currency: String, onClick: () -> Uni
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(formatDate(tx.date), fontSize = 12.sp, color = TextSecondary)
+            Text(
+                buildString {
+                    if (!categoryLabel.isNullOrBlank()) {
+                        append(categoryLabel)
+                        append(" · ")
+                    }
+                    append(formatDate(tx.date))
+                },
+                fontSize = 12.sp,
+                color = TextSecondary,
+            )
         }
         Text(amountText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = amountColor)
     }
@@ -555,9 +568,10 @@ internal fun TransactionDetailDialog(
     }
     val amountText = when (tx.type) {
         "income" -> "+ ${formatCurrency(tx.amount, currency)}"
-        "expense" -> "– ${formatCurrency(tx.amount, currency)}"
+        "expense" -> "– ${formatCurrency(tx.expenseTotal(), currency)}"
         else -> formatCurrency(tx.amount, currency)
     }
+    val categoryLabel = tx.displayCategoryName
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -614,9 +628,23 @@ internal fun TransactionDetailDialog(
                     Spacer(Modifier.height(10.dp))
 
                     // Category
-                    if (!tx.category.isNullOrBlank()) {
+                    if (!categoryLabel.isNullOrBlank()) {
                         DialogDetailRow("Category") {
-                            Text(tx.category, fontSize = 14.sp, color = TextPrimary)
+                            Text(categoryLabel, fontSize = 14.sp, color = TextPrimary)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+
+                    if (tx.type == "expense" && tx.transactionCharges > 0) {
+                        DialogDetailRow("Fees") {
+                            Text(formatCurrency(tx.transactionCharges, currency), fontSize = 14.sp, color = TextPrimary)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+
+                    if (!tx.accountName.isNullOrBlank()) {
+                        DialogDetailRow("Account") {
+                            Text(tx.accountName, fontSize = 14.sp, color = TextPrimary)
                         }
                         Spacer(Modifier.height(10.dp))
                     }

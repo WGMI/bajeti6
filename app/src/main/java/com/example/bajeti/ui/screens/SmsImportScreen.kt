@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
@@ -103,6 +104,7 @@ fun SmsImportScreen(
                     context, Manifest.permission.READ_SMS
                 ) == PackageManager.PERMISSION_GRANTED
                 viewModel.onPermissionResult(granted)
+                viewModel.refreshSyncCursors()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -203,12 +205,53 @@ fun SmsImportScreen(
 
             else -> {
                 item {
+                    val isBulkImporting = uiState.importingFor.isNotEmpty()
+                    if (isBulkImporting) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = TealPrimary,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "Importing all senders…",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary,
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = viewModel::importAllSenders,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
+                        ) {
+                            Text(
+                                "Import All Senders",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                item {
                     Text(
                         "WATCHED SENDERS",
                         fontSize = 11.sp,
                         color = TextTertiary,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
                     )
                 }
                 items(uiState.watchedSenders.toList(), key = { it }) { sender ->
@@ -219,6 +262,7 @@ fun SmsImportScreen(
                         progressText = uiState.importProgress[sender],
                         onClick = { onSenderClick(sender) },
                         onImport = { viewModel.importAll(sender) },
+                        importEnabled = uiState.importingFor.isEmpty() || sender in uiState.importingFor,
                         onRemove = { viewModel.removeSender(sender) },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
@@ -318,6 +362,7 @@ private fun SenderCard(
     onClick: () -> Unit,
     onImport: () -> Unit,
     onRemove: () -> Unit,
+    importEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -374,6 +419,7 @@ private fun SenderCard(
             } else {
                 Button(
                     onClick = onImport,
+                    enabled = importEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(end = 4.dp)
@@ -734,11 +780,15 @@ private fun PickExistingAccountDialog(
                     }
                 }
                 HorizontalDivider(color = DividerColor)
-                TextButton(
+                IconButton(
                     onClick = onBack,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                 ) {
-                    Text("Back", color = TealPrimary)
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = TealPrimary,
+                    )
                 }
             }
         }

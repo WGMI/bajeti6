@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.bajeti.data.Account
+import com.example.bajeti.data.canSaveTransferPreview
 import com.example.bajeti.data.DeviceSmsMessage
 import com.example.bajeti.data.SmsCategory
 import com.example.bajeti.data.SmsImportResult
@@ -82,6 +84,24 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import androidx.compose.foundation.text.KeyboardOptions
+
+private val shortDateFormat = SimpleDateFormat("MMM d, yyyy", Locale.US)
+
+private fun startDateFilterLabel(startDateMillis: Long, lastImportedMillis: Long): String {
+    val fromPart = when {
+        startDateMillis > -1L -> "From ${shortDateFormat.format(startDateMillis)}"
+        else -> "All time"
+    }
+    val importedPart = when {
+        lastImportedMillis > -1L -> "imported through ${shortDateFormat.format(lastImportedMillis)}"
+        else -> null
+    }
+    return when {
+        importedPart != null -> "$fromPart · $importedPart · tap to change"
+        startDateMillis > -1L -> "$fromPart · tap to change"
+        else -> "$fromPart · tap to set start date"
+    }
+}
 
 private fun formatMessageTime(timestampMs: Long): String {
     val msgCal = Calendar.getInstance().apply { timeInMillis = timestampMs }
@@ -110,6 +130,41 @@ fun SenderDetailScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showDatePicker by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(sender) {
+        viewModel.refreshMessages()
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("Reset import progress?", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "All messages from this sender will show again as new. Transactions already saved to your account are not deleted.",
+                    fontSize = 13.sp,
+                    color = TextPrimary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirm = false
+                        viewModel.resetImportState()
+                    },
+                ) {
+                    Text("Reset", color = ExpenseRed, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("Cancel", color = TealPrimary)
+                }
+            },
+            containerColor = SurfaceWhite,
+        )
+    }
 
     if (showDatePicker) {
         SystemDatePickerDialog(
@@ -137,10 +192,14 @@ fun SenderDetailScreen(
         is PreviewState.Ready -> PreviewEditorDialog(
             state = state,
             categories = uiState.categories,
+            accounts = uiState.accounts,
             onAmountChange = viewModel::updateAmount,
             onDateChange = viewModel::updateDate,
             onNotesChange = viewModel::updateNotes,
             onCategoryChange = viewModel::updateCategory,
+            onChargesChange = viewModel::updateCharges,
+            onFromAccountChange = viewModel::updateFromAccount,
+            onToAccountChange = viewModel::updateToAccount,
             onSave = viewModel::saveTransaction,
             onDismiss = viewModel::dismissPreview,
         )
@@ -175,7 +234,7 @@ fun SenderDetailScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(sender, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                 if (!uiState.isLoading) {
                     val count = uiState.messages.size
@@ -186,22 +245,57 @@ fun SenderDetailScreen(
                     )
                 }
             }
-            if (uiState.isImporting) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(end = 8.dp),
+        }
+        HorizontalDivider(color = DividerColor)
+
+        if (uiState.isImporting) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceWhite)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = TealPrimary, strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    uiState.importProgress ?: "Importing…",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextSecondary,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceWhite)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { showResetConfirm = true },
+                    enabled = !uiState.isLoading,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.5.dp, ExpenseRed.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ExpenseRed),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = TealPrimary, strokeWidth = 2.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text(uiState.importProgress ?: "Importing…", fontSize = 12.sp, color = TextSecondary)
+                    Text("Reset", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
-            } else {
-                TextButton(
+                Button(
                     onClick = viewModel::importAll,
                     enabled = !uiState.isLoading,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
                 ) {
-                    Text("Import All", color = TealPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("Import All", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = SurfaceWhite)
                 }
             }
         }
@@ -219,9 +313,10 @@ fun SenderDetailScreen(
             Icon(Icons.Default.DateRange, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (uiState.startDateMillis > -1L)
-                    "From: ${SimpleDateFormat("MMM d, yyyy", Locale.US).format(Calendar.getInstance().apply { timeInMillis = uiState.startDateMillis }.time)}"
-                else "All time · tap to set start date",
+                text = startDateFilterLabel(
+                    startDateMillis = uiState.startDateMillis,
+                    lastImportedMillis = uiState.lastImportedMillis,
+                ),
                 fontSize = 13.sp,
                 color = TextSecondary,
                 modifier = Modifier.weight(1f),
@@ -383,16 +478,21 @@ private fun DuplicateDialog(message: String, onDismiss: () -> Unit) {
 private fun PreviewEditorDialog(
     state: PreviewState.Ready,
     categories: List<SmsCategory>,
+    accounts: List<Account>,
     onAmountChange: (String) -> Unit,
     onDateChange: (String) -> Unit,
     onNotesChange: (String) -> Unit,
     onCategoryChange: (String) -> Unit,
+    onChargesChange: (String) -> Unit,
+    onFromAccountChange: (String?, String?) -> Unit,
+    onToAccountChange: (String?, String?) -> Unit,
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val typeColor = when (state.preview.type) {
         "income" -> IncomeGreen
         "expense" -> ExpenseRed
+        "transfer" -> TealPrimary
         else -> TextSecondary
     }
     val filteredCategories = categories.filter { it.type == state.preview.type }
@@ -400,10 +500,16 @@ private fun PreviewEditorDialog(
         .firstOrNull { it.id == state.editedCategoryId }?.name ?: ""
 
     val isSaving = state.isSaving
+    val transferOk = state.preview.type != "transfer" || canSaveTransferPreview(
+        fromAccountId = state.editedFromAccountId,
+        toAccountId = state.editedToAccountId,
+        preview = state.preview,
+    )
     val canSave = !isSaving &&
             state.editedAmount.toDoubleOrNull()?.let { it > 0 } == true &&
             state.editedDate.isNotBlank() &&
-            state.editedCategoryId != null
+            state.editedCategoryId != null &&
+            transferOk
 
     Dialog(onDismissRequest = { if (!isSaving) onDismiss() }) {
         Card(
@@ -424,8 +530,12 @@ private fun PreviewEditorDialog(
                     Box(
                         modifier = Modifier
                             .background(
-                                color = if (state.preview.type == "income") IncomeGreen.copy(alpha = 0.12f)
-                                else ExpenseRed.copy(alpha = 0.12f),
+                                color = when (state.preview.type) {
+                                    "income" -> IncomeGreen.copy(alpha = 0.12f)
+                                    "expense" -> ExpenseRed.copy(alpha = 0.12f)
+                                    "transfer" -> TealPrimary.copy(alpha = 0.12f)
+                                    else -> TextSecondary.copy(alpha = 0.12f)
+                                },
                                 shape = RoundedCornerShape(20.dp),
                             )
                             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -476,6 +586,46 @@ private fun PreviewEditorDialog(
                     onSelect = onCategoryChange,
                 )
 
+                if (state.preview.type != "transfer") {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = state.editedCharges,
+                        onValueChange = onChargesChange,
+                        label = { Text("Transaction fees") },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !isSaving,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = fieldColors(),
+                    )
+                }
+
+                if (state.preview.type == "transfer") {
+                    Spacer(Modifier.height(10.dp))
+                    Text("From account", fontSize = 12.sp, color = TextSecondary)
+                    Spacer(Modifier.height(4.dp))
+                    PreviewAccountDropdown(
+                        selectedName = state.editedFromAccountName
+                            ?: accounts.find { it.id == state.editedFromAccountId }?.name
+                            ?: "Select account",
+                        accounts = accounts.filter { it.id != state.editedToAccountId },
+                        enabled = !isSaving,
+                        onSelect = { acc -> onFromAccountChange(acc.id, acc.name) },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text("To account", fontSize = 12.sp, color = TextSecondary)
+                    Spacer(Modifier.height(4.dp))
+                    PreviewAccountDropdown(
+                        selectedName = state.editedToAccountName
+                            ?: accounts.find { it.id == state.editedToAccountId }?.name
+                            ?: "Select account",
+                        accounts = accounts.filter { it.id != state.editedFromAccountId },
+                        enabled = !isSaving,
+                        onSelect = { acc -> onToAccountChange(acc.id, acc.name) },
+                    )
+                }
+
                 Spacer(Modifier.height(10.dp))
 
                 OutlinedTextField(
@@ -492,6 +642,14 @@ private fun PreviewEditorDialog(
                 if (state.needsCategory && state.editedCategoryId == null) {
                     Spacer(Modifier.height(6.dp))
                     Text("Category is required", fontSize = 11.sp, color = ExpenseRed)
+                }
+                if (state.preview.type == "transfer" && !transferOk) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Choose two different accounts for the transfer.",
+                        fontSize = 11.sp,
+                        color = ExpenseRed,
+                    )
                 }
 
                 Spacer(Modifier.height(20.dp))
@@ -524,6 +682,57 @@ private fun PreviewEditorDialog(
                 ) {
                     Text("Cancel", fontSize = 14.sp, color = if (isSaving) TextSecondary else TextPrimary)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewAccountDropdown(
+    selectedName: String,
+    accounts: List<Account>,
+    enabled: Boolean,
+    onSelect: (Account) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = selectedName,
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth(),
+            trailingIcon = {
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = if (enabled) TealPrimary else TextSecondary)
+            },
+            shape = RoundedCornerShape(10.dp),
+            colors = fieldColors(),
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .then(if (enabled) Modifier.clickableNoRipple { expanded = true } else Modifier),
+        )
+        DropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            accounts.forEach { acc ->
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(acc.name, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            if (acc.isDefault) {
+                                Text("default", fontSize = 11.sp, color = TextSecondary)
+                            }
+                        }
+                    },
+                    onClick = {
+                        onSelect(acc)
+                        expanded = false
+                    },
+                )
             }
         }
     }
@@ -615,7 +824,16 @@ private fun SystemDatePickerDialog(
 ) {
     val context = LocalContext.current
     val today = Calendar.getInstance()
-    val init = initialMillis?.let { Calendar.getInstance().apply { timeInMillis = it } } ?: today
+    val endOfToday = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 999)
+    }
+    val init = initialMillis
+        ?.coerceAtMost(endOfToday.timeInMillis)
+        ?.let { Calendar.getInstance().apply { timeInMillis = it } }
+        ?: today
     val dialog = remember {
         DatePickerDialog(
             context,
@@ -629,7 +847,9 @@ private fun SystemDatePickerDialog(
             init.get(Calendar.YEAR),
             init.get(Calendar.MONTH),
             init.get(Calendar.DAY_OF_MONTH),
-        )
+        ).apply {
+            datePicker.maxDate = endOfToday.timeInMillis
+        }
     }
     DisposableEffect(dialog) {
         dialog.setOnCancelListener { onDismiss() }

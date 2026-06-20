@@ -8,14 +8,25 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.clerk.api.Clerk
 import com.clerk.api.network.serialization.ClerkResult
+import com.example.bajeti.data.Account
 import com.example.bajeti.data.ApiClient
+import com.example.bajeti.data.apiErrorMessage
+import com.example.bajeti.data.canSaveTransferPreview
 import com.example.bajeti.data.CreateTransactionRequest
+import com.example.bajeti.data.initialTransferFromId
+import com.example.bajeti.data.initialTransferFromName
+import com.example.bajeti.data.initialTransferToId
+import com.example.bajeti.data.initialTransferToName
+import com.example.bajeti.data.resolveTransactionAccountFields
 import com.example.bajeti.data.DeviceSmsMessage
 import com.example.bajeti.data.PreviewTransaction
 import com.example.bajeti.data.SmsCategory
 import com.example.bajeti.data.SmsImportResult
 import com.example.bajeti.data.SmsPreferences
 import com.example.bajeti.data.SmsPreviewRequest
+import com.example.bajeti.data.logSmsPreviewError
+import com.example.bajeti.data.logSmsPreviewRequest
+import com.example.bajeti.data.logSmsPreviewResponse
 import com.example.bajeti.data.SmsRepository
 import com.example.bajeti.data.smsDataStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 private const val TAG = "BajetiSmsDebug"
 
@@ -37,6 +49,11 @@ sealed interface PreviewState {
         val editedDate: String,
         val editedNotes: String,
         val editedCategoryId: String?,
+        val editedCharges: String,
+        val editedFromAccountId: String? = null,
+        val editedFromAccountName: String? = null,
+        val editedToAccountId: String? = null,
+        val editedToAccountName: String? = null,
         val needsCategory: Boolean,
         val isSaving: Boolean = false,
         val smsIdempotencyKey: String? = null,
@@ -51,11 +68,13 @@ data class SenderDetailUiState(
     val messages: List<DeviceSmsMessage> = emptyList(),
     val isLoading: Boolean = true,
     val categories: List<SmsCategory> = emptyList(),
+    val accounts: List<Account> = emptyList(),
     val previewState: PreviewState = PreviewState.Idle,
     val isImporting: Boolean = false,
     val importProgress: String? = null,
     val importResult: SmsImportResult? = null,
     val startDateMillis: Long = -1L,
+    val lastImportedMillis: Long = -1L,
 )
 
 class SenderDetailViewModel(
@@ -70,18 +89,23 @@ class SenderDetailViewModel(
     val uiState: StateFlow<SenderDetailUiState> = _uiState.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            val startDate = prefs.getStartDate(sender)
-            _uiState.update { it.copy(startDateMillis = startDate) }
-        }
-        loadMessages()
         loadCategories()
+        loadAccounts()
     }
 
-    private fun loadMessages() {
+    fun refreshMessages() {
         viewModelScope.launch {
+            val startDate = prefs.getStartDate(sender)
+            val lastImported = repo.getLastImportedTimestamp(sender)
             val messages = repo.loadNewMessages(sender)
-            _uiState.update { it.copy(messages = messages, isLoading = false) }
+            _uiState.update {
+                it.copy(
+                    messages = messages,
+                    isLoading = false,
+                    startDateMillis = startDate,
+                    lastImportedMillis = lastImported,
+                )
+            }
         }
     }
 
@@ -95,8 +119,17 @@ class SenderDetailViewModel(
         }
     }
 
+    private fun loadAccounts() {
+        viewModelScope.launch {
+            try {
+                val token = getJwtToken() ?: return@launch
+                val accounts = ApiClient.summaryApi.getAccounts("Bearer $token")
+                _uiState.update { it.copy(accounts = accounts) }
+            } catch (_: Exception) {}
+        }
+    }
+
     fun previewMessage(message: DeviceSmsMessage) {
-        Log.d(TAG, "preview: smsId=${message.id} body=${message.body.take(60)}")
         _uiState.update { it.copy(previewState = PreviewState.Loading(message.id)) }
         viewModelScope.launch {
             try {
@@ -104,14 +137,16 @@ class SenderDetailViewModel(
                     _uiState.update { it.copy(previewState = PreviewState.Error("Not signed in")) }
                     return@launch
                 }
+                val request = SmsPreviewRequest(
+                    message = message.body,
+                    timestamp = message.timestampMillis,
+                )
+                logSmsPreviewRequest(request)
                 val response = ApiClient.smsApi.previewSms(
                     authorization = "Bearer $token",
-                    request = SmsPreviewRequest(
-                        message = message.body,
-                        timestamp = message.timestampMillis,
-                    ),
+                    request = request,
                 )
-                Log.d(TAG, "preview response: status=${response.status} smsIdempotencyKey=${response.smsIdempotencyKey}")
+                logSmsPreviewResponse(response)
                 when (response.status) {
                     "ignored" -> _uiState.update {
                         it.copy(previewState = PreviewState.Ignored(
@@ -120,6 +155,7 @@ class SenderDetailViewModel(
                     }
                     "ready", "needs_category" -> {
                         val preview = response.preview!!
+                        val senderAccount = senderLinkedAccount()
                         _uiState.update {
                             it.copy(previewState = PreviewState.Ready(
                                 messageId = message.id,
@@ -128,6 +164,25 @@ class SenderDetailViewModel(
                                 editedDate = preview.date,
                                 editedNotes = preview.notes,
                                 editedCategoryId = preview.categoryId,
+                                editedCharges = if (preview.type == "transfer") {
+                                    ""
+                                } else {
+                                    preview.transactionCharges.let { charges ->
+                                        if (charges % 1.0 == 0.0) charges.toLong().toString() else charges.toString()
+                                    }
+                                },
+                                editedFromAccountId = if (preview.type == "transfer") {
+                                    senderAccount?.id ?: preview.initialTransferFromId()
+                                } else {
+                                    null
+                                },
+                                editedFromAccountName = if (preview.type == "transfer") {
+                                    senderAccount?.name ?: preview.initialTransferFromName()
+                                } else {
+                                    null
+                                },
+                                editedToAccountId = preview.initialTransferToId(),
+                                editedToAccountName = preview.initialTransferToName(),
                                 needsCategory = response.status == "needs_category",
                                 smsIdempotencyKey = response.smsIdempotencyKey,
                             ))
@@ -138,7 +193,10 @@ class SenderDetailViewModel(
                     }
                 }
             } catch (e: Exception) {
-                _uiState.update { it.copy(previewState = PreviewState.Error(e.message ?: "Preview failed")) }
+                logSmsPreviewError("preview failed", e)
+                _uiState.update {
+                    it.copy(previewState = PreviewState.Error(e.apiErrorMessage("Preview failed")))
+                }
             }
         }
     }
@@ -163,11 +221,58 @@ class SenderDetailViewModel(
         _uiState.update { it.copy(previewState = current.copy(editedCategoryId = categoryId)) }
     }
 
+    fun updateCharges(value: String) {
+        val current = _uiState.value.previewState as? PreviewState.Ready ?: return
+        _uiState.update { it.copy(previewState = current.copy(editedCharges = value)) }
+    }
+
+    fun updateFromAccount(accountId: String?, accountName: String?) {
+        val current = _uiState.value.previewState as? PreviewState.Ready ?: return
+        _uiState.update {
+            it.copy(
+                previewState = current.copy(
+                    editedFromAccountId = accountId,
+                    editedFromAccountName = accountName,
+                ),
+            )
+        }
+    }
+
+    fun updateToAccount(accountId: String?, accountName: String?) {
+        val current = _uiState.value.previewState as? PreviewState.Ready ?: return
+        _uiState.update {
+            it.copy(
+                previewState = current.copy(
+                    editedToAccountId = accountId,
+                    editedToAccountName = accountName,
+                ),
+            )
+        }
+    }
+
     fun saveTransaction() {
         val ready = _uiState.value.previewState as? PreviewState.Ready ?: return
         val amount = ready.editedAmount.toDoubleOrNull() ?: return
         val categoryId = ready.editedCategoryId ?: return
-        val idempotencyKey = ready.smsIdempotencyKey ?: "sms-${ready.messageId}"
+        val charges = ready.editedCharges.toDoubleOrNull() ?: 0.0
+        val idempotencyKey = ready.smsIdempotencyKey
+        if (
+            ready.preview.type == "transfer" &&
+            !canSaveTransferPreview(
+                fromAccountId = ready.editedFromAccountId,
+                toAccountId = ready.editedToAccountId,
+                preview = ready.preview,
+            )
+        ) {
+            _uiState.update {
+                it.copy(
+                    previewState = PreviewState.Error(
+                        "Choose two different accounts for the transfer before saving."
+                    )
+                )
+            }
+            return
+        }
 
         Log.d(TAG, "save: smsId=${ready.messageId} key=$idempotencyKey keySource=${if (ready.smsIdempotencyKey != null) "server" else "fallback-local-id"}")
 
@@ -178,6 +283,15 @@ class SenderDetailViewModel(
                     _uiState.update { it.copy(previewState = PreviewState.Error("Not signed in")) }
                     return@launch
                 }
+                val senderAccountId = prefs.getDefaultAccountId(sender)
+                val accountFields = resolveTransactionAccountFields(
+                    type = ready.preview.type,
+                    accountId = ready.preview.accountId ?: senderAccountId,
+                    fromAccountId = ready.editedFromAccountId
+                        ?: ready.preview.fromAccountId
+                        ?: senderAccountId,
+                    toAccountId = ready.editedToAccountId ?: ready.preview.toAccountId,
+                )
                 val saved = ApiClient.smsApi.createTransaction(
                     authorization = "Bearer $token",
                     request = CreateTransactionRequest(
@@ -187,6 +301,10 @@ class SenderDetailViewModel(
                         notes = ready.editedNotes,
                         type = ready.preview.type,
                         idempotencyKey = idempotencyKey,
+                        transactionCharges = if (ready.preview.type != "transfer") charges else null,
+                        accountId = accountFields.accountId,
+                        fromAccountId = accountFields.fromAccountId,
+                        toAccountId = accountFields.toAccountId,
                     ),
                 )
                 Log.d(TAG, "save response: transactionId=${saved.id} status=${saved.status}")
@@ -211,8 +329,9 @@ class SenderDetailViewModel(
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "save failed: ${e.message}")
-                _uiState.update { it.copy(previewState = PreviewState.Error(e.message ?: "Save failed")) }
+                val message = e.apiErrorMessage("Could not save transaction")
+                Log.e(TAG, "save failed: $message", e)
+                _uiState.update { it.copy(previewState = PreviewState.Error(message)) }
             }
         }
     }
@@ -237,20 +356,16 @@ class SenderDetailViewModel(
             val result = repo.importSender(sender, token) { done, total ->
                 _uiState.update { it.copy(importProgress = "Batch $done / $total") }
             }
-            val newCursor = prefs.getCursor(sender)
-            prefs.pruneDismissedIds(sender, newCursor)
-            // The cursor now covers all messages from the start date window, so clear the start date
-            // to let the cursor act as the authoritative filter and empty the list correctly.
-            val importSucceeded = result.error == null && result.found > 0
-            if (importSucceeded) prefs.clearStartDate(sender)
+            if (result.error == null) repo.finishImport(sender)
             val refreshed = repo.loadNewMessages(sender)
+            val lastImported = repo.getLastImportedTimestamp(sender)
             _uiState.update {
                 it.copy(
                     isImporting = false,
                     importProgress = null,
                     importResult = result,
                     messages = refreshed,
-                    startDateMillis = if (importSucceeded) -1L else it.startDateMillis,
+                    lastImportedMillis = lastImported,
                 )
             }
         }
@@ -261,15 +376,28 @@ class SenderDetailViewModel(
     }
 
     fun setStartDate(millis: Long) {
+        val endOfToday = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
+        if (millis > endOfToday) return
+
         viewModelScope.launch {
             prefs.saveStartDate(sender, millis)
+            repo.rewindCursorForStartDate(sender, millis)
             _uiState.update { it.copy(startDateMillis = millis, isLoading = true) }
             val messages = repo.loadNewMessages(sender)
+            val lastImported = repo.getLastImportedTimestamp(sender)
             Log.d(TAG, "setStartDate: sender=$sender startDate=$millis filteredCount=${messages.size}")
-            messages.forEach { msg ->
-                Log.d(TAG, "  msg id=${msg.id} ts=${msg.timestampMillis} body=${msg.body}")
+            _uiState.update {
+                it.copy(
+                    messages = messages,
+                    isLoading = false,
+                    lastImportedMillis = lastImported,
+                )
             }
-            _uiState.update { it.copy(messages = messages, isLoading = false) }
         }
     }
 
@@ -278,12 +406,42 @@ class SenderDetailViewModel(
             prefs.clearStartDate(sender)
             _uiState.update { it.copy(startDateMillis = -1L, isLoading = true) }
             val messages = repo.loadNewMessages(sender)
-            _uiState.update { it.copy(messages = messages, isLoading = false) }
+            val lastImported = repo.getLastImportedTimestamp(sender)
+            _uiState.update {
+                it.copy(
+                    messages = messages,
+                    isLoading = false,
+                    lastImportedMillis = lastImported,
+                )
+            }
+        }
+    }
+
+    fun resetImportState() {
+        if (_uiState.value.isImporting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, previewState = PreviewState.Idle, importResult = null) }
+            prefs.resetImportState(sender)
+            val messages = repo.loadNewMessages(sender)
+            _uiState.update {
+                it.copy(
+                    startDateMillis = -1L,
+                    lastImportedMillis = -1L,
+                    messages = messages,
+                    isLoading = false,
+                )
+            }
         }
     }
 
     fun dismissPreview() {
         _uiState.update { it.copy(previewState = PreviewState.Idle) }
+    }
+
+    /** Account linked to this SMS sender in import settings. */
+    private suspend fun senderLinkedAccount(): Account? {
+        val id = prefs.getDefaultAccountId(sender) ?: return null
+        return _uiState.value.accounts.find { it.id == id }
     }
 
     private suspend fun getJwtToken(): String? = try {

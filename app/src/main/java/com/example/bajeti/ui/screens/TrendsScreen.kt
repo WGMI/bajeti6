@@ -66,6 +66,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.bajeti.data.Transaction
+import com.example.bajeti.data.displayCategoryName
+import com.example.bajeti.data.expenseTotal
 import com.example.bajeti.ui.theme.AppBackground
 import com.example.bajeti.ui.theme.DividerColor
 import com.example.bajeti.ui.theme.ExpenseRed
@@ -152,9 +154,9 @@ fun TrendsScreen(viewModel: TransactionsViewModel = viewModel()) {
             onCreate = { req ->
                 isSavingTx = true
                 txSaveError = null
-                viewModel.createTransaction(req) { success ->
+                viewModel.createTransaction(req) { success, error ->
                     isSavingTx = false
-                    if (success) showAddDialog = false else txSaveError = "Failed to create transaction"
+                    if (success) showAddDialog = false else txSaveError = error ?: "Failed to create transaction"
                 }
             },
             onDismiss = { showAddDialog = false; txSaveError = null },
@@ -597,9 +599,10 @@ private fun TxRow(tx: Transaction, currency: String, onClick: () -> Unit) {
     }
     val amountText = when (tx.type) {
         "income" -> "+${formatCurrency(tx.amount, currency)}"
-        "expense" -> "-${formatCurrency(tx.amount, currency)}"
+        "expense" -> "-${formatCurrency(tx.expenseTotal(), currency)}"
         else -> formatCurrency(tx.amount, currency)
     }
+    val categoryLabel = tx.displayCategoryName
 
     Row(
         modifier = Modifier
@@ -614,7 +617,7 @@ private fun TxRow(tx: Transaction, currency: String, onClick: () -> Unit) {
                 .background(AppBackground, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(categoryEmoji(tx.category ?: displayName), fontSize = 20.sp)
+            Text(categoryEmoji(categoryLabel ?: displayName), fontSize = 20.sp)
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -628,8 +631,8 @@ private fun TxRow(tx: Transaction, currency: String, onClick: () -> Unit) {
             )
             Text(
                 buildString {
-                    if (!tx.category.isNullOrBlank()) {
-                        append(tx.category)
+                    if (!categoryLabel.isNullOrBlank()) {
+                        append(categoryLabel)
                         append(" · ")
                     }
                     append(formatDate(tx.date))

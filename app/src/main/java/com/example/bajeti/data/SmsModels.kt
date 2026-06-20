@@ -2,6 +2,7 @@ package com.example.bajeti.data
 
 data class SmsBulkRequest(
     val messages: List<String>,
+    val accountId: String? = null,
     val timestamp: Long? = null,
     val includeFeeInExpense: Boolean = false,
 )
@@ -19,4 +20,5 @@ data class SmsBulkResponse(
 
 data class DeleteTransactionResponse(
     val ok: Boolean,
+    val deletedIds: List<String>? = null,
 )
