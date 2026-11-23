@@ -1,7 +1,9 @@
 package com.example.bajeti.data
 
+data class SmsBulkMessage(val message: String, val timestamp: Long)
+
 data class SmsBulkRequest(
-    val messages: List<String>,
+    val messages: List<SmsBulkMessage>,
     val accountId: String? = null,
     val timestamp: Long? = null,
     val includeFeeInExpense: Boolean = false,

@@ -33,12 +33,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Widgets
@@ -137,6 +139,7 @@ fun SettingsScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted -> hasSmsPermission = granted }
     var showSmsRationale by remember { mutableStateOf(false) }
+    var showDeleteAccountConfirmation by remember { mutableStateOf(false) }
 
     // ── SMS rationale dialog ────────────────────────────────────────────────
     if (showSmsRationale) {
@@ -145,8 +148,10 @@ fun SettingsScreen(
             title = { Text("SMS Access", fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    "Bajeti reads your inbox to automatically detect M-PESA and bank transactions. " +
-                    "Messages are processed on-device and never shared.",
+                    "Bajeti reads messages from senders you choose and securely sends them to your " +
+                        "private Bajeti account to detect financial transactions. SMS text is encrypted " +
+                        "in transit and at rest, is not sold or used for advertising, and is visible in " +
+                        "Bajeti only to you when signed in.",
                     fontSize = 14.sp,
                     color = TextSecondary,
                 )
@@ -162,6 +167,64 @@ fun SettingsScreen(
                     Text("Not now", color = TextSecondary)
                 }
             },
+        )
+    }
+
+    if (showDeleteAccountConfirmation) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!uiState.isDeletingAccount) showDeleteAccountConfirmation = false
+            },
+            title = { Text("Delete account and data?", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column {
+                    Text(
+                        "This permanently deletes your Bajeti account, transactions, imported SMS data, " +
+                            "categories, accounts, rules, and preferences.",
+                        fontSize = 14.sp,
+                        color = TextPrimary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "This cannot be undone.",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LogoutRed,
+                    )
+                    uiState.accountDeletionError?.let { error ->
+                        Spacer(Modifier.height(12.dp))
+                        Text(error, fontSize = 13.sp, color = LogoutRed)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::deleteAccount,
+                    enabled = !uiState.isDeletingAccount,
+                ) {
+                    if (uiState.isDeletingAccount) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = LogoutRed,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Text("Permanently delete", color = LogoutRed)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearAccountDeletionError()
+                        showDeleteAccountConfirmation = false
+                    },
+                    enabled = !uiState.isDeletingAccount,
+                ) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            },
+            containerColor = SurfaceWhite,
         )
     }
 
@@ -248,11 +311,39 @@ fun SettingsScreen(
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
+                uiState.settingsError?.let { error ->
+                    Text(error, fontSize = 12.sp, color = LogoutRed)
+                    Spacer(Modifier.height(12.dp))
+                }
                 PreferenceDropdown(
                     label = "Currency",
                     selected = uiState.selectedCurrency,
                     options = uiState.options.currency,
                     onSelect = viewModel::selectCurrency,
+                )
+                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(vertical = 14.dp))
+                PreferenceDropdown(
+                    label = "Date format",
+                    selected = uiState.selectedDateFormat,
+                    options = uiState.options.dateFormat,
+                    onSelect = viewModel::selectDateFormat,
+                    displayTransform = ::dateFormatLabel,
+                )
+                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(vertical = 14.dp))
+                PreferenceDropdown(
+                    label = "First day of week",
+                    selected = uiState.selectedFirstDayOfWeek,
+                    options = uiState.options.firstDayOfWeek,
+                    onSelect = viewModel::selectFirstDayOfWeek,
+                    displayTransform = ::titleCaseSetting,
+                )
+                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(vertical = 14.dp))
+                PreferenceDropdown(
+                    label = "SMS transaction date",
+                    selected = uiState.selectedSmsTransactionDateSource,
+                    options = uiState.options.smsTransactionDateSource,
+                    onSelect = viewModel::selectSmsTransactionDateSource,
+                    displayTransform = ::smsDateSourceLabel,
                 )
             }
         }
@@ -372,21 +463,98 @@ fun SettingsScreen(
             colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { viewModel.signOut() }
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier.size(38.dp).background(LogoutRedLight, RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center,
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("${com.example.bajeti.data.ApiClient.BASE_URL}privacy"),
+                                )
+                            )
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Filled.Logout, contentDescription = null, tint = LogoutRed, modifier = Modifier.size(20.dp))
+                    Box(
+                        modifier = Modifier.size(38.dp).background(TealSurface, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.PrivacyTip,
+                            contentDescription = null,
+                            tint = TealPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Privacy Policy", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                        Text("How Bajeti protects and uses your data", fontSize = 12.sp, color = TextSecondary)
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-                Spacer(Modifier.width(14.dp))
-                Text("Log Out", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = LogoutRed)
+                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(horizontal = 16.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.signOut() }
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.size(38.dp).background(LogoutRedLight, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = LogoutRed, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text("Log Out", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = LogoutRed)
+                }
+                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(horizontal = 16.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            viewModel.clearAccountDeletionError()
+                            showDeleteAccountConfirmation = true
+                        }
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.size(38.dp).background(LogoutRedLight, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.DeleteForever,
+                            contentDescription = null,
+                            tint = LogoutRed,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Delete account and data",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = LogoutRed,
+                        )
+                        Text(
+                            "Permanently remove your Bajeti account",
+                            fontSize = 12.sp,
+                            color = TextSecondary,
+                        )
+                    }
+                }
             }
         }
 
@@ -847,6 +1015,22 @@ internal fun CategoryEditDialog(
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared preference dropdown
 // ─────────────────────────────────────────────────────────────────────────────
+
+private fun dateFormatLabel(value: String): String = when (value) {
+    "short" -> "Short"
+    "medium" -> "Medium"
+    "long" -> "Long"
+    else -> titleCaseSetting(value)
+}
+
+private fun smsDateSourceLabel(value: String): String = when (value) {
+    "message" -> "Date in the message"
+    "received_at" -> "When SMS was received"
+    else -> titleCaseSetting(value)
+}
+
+private fun titleCaseSetting(value: String): String =
+    value.replace("_", " ").replaceFirstChar { it.uppercase() }
 
 @Composable
 internal fun PreferenceDropdown(

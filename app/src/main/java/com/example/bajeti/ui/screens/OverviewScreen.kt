@@ -1,7 +1,8 @@
 package com.example.bajeti.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,46 +26,60 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Sell
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.bajeti.data.CategoryExpense
+import com.example.bajeti.data.BudgetUsage
 import com.example.bajeti.data.MonthStats
 import com.example.bajeti.data.Transaction
+import com.example.bajeti.data.budgetUsages
+import com.example.bajeti.data.currentMonthKey
+import com.example.bajeti.data.displayName
 import com.example.bajeti.data.displayCategoryName
 import com.example.bajeti.data.expenseTotal
+import com.example.bajeti.data.openUrl
 import com.example.bajeti.ui.theme.AppBackground
 import com.example.bajeti.ui.theme.DividerColor
 import com.example.bajeti.ui.theme.ExpenseRed
@@ -115,9 +130,26 @@ internal fun categoryEmoji(category: String?): String = when {
     else -> "💳"
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+private fun com.example.bajeti.data.TransactionAttachment.isImageLike(): Boolean {
+    val resourceType = resourceType ?: resource_type
+    val name = displayName.lowercase(Locale.US)
+    return resourceType == "image" ||
+        name.endsWith(".jpg") ||
+        name.endsWith(".jpeg") ||
+        name.endsWith(".png") ||
+        name.endsWith(".webp") ||
+        name.endsWith(".gif")
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToMore: () -> Unit = {}, viewModel: OverviewViewModel = viewModel()) {
+fun OverviewScreen(
+    onSeeAll: () -> Unit = {},
+    onNavigateToMore: () -> Unit = {},
+    onNavigateToGroups: () -> Unit = {},
+    onNavigateToBudgets: () -> Unit = {},
+    viewModel: OverviewViewModel = viewModel(),
+) {
     val uiState by viewModel.uiState.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
@@ -127,10 +159,10 @@ fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToMore: () -> Unit = {},
 
     if (showAddDialog) {
         TransactionFormDialog(
-            onCreate = { req ->
+            onCreate = { req, attachments ->
                 isSavingTx = true
                 txSaveError = null
-                viewModel.createTransaction(req) { success, error ->
+                viewModel.createTransaction(req, attachments) { success, error ->
                     isSavingTx = false
                     if (success) showAddDialog = false else txSaveError = error ?: "Failed to create transaction"
                 }
@@ -144,10 +176,10 @@ fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToMore: () -> Unit = {},
     editingTx?.let { tx ->
         TransactionFormDialog(
             existing = tx,
-            onEdit = { req ->
+            onEdit = { req, attachments ->
                 isSavingTx = true
                 txSaveError = null
-                viewModel.updateTransaction(tx.id, req) { success ->
+                viewModel.updateTransaction(tx.id, req, attachments) { success ->
                     isSavingTx = false
                     if (success) editingTx = null else txSaveError = "Failed to update transaction"
                 }
@@ -158,13 +190,25 @@ fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToMore: () -> Unit = {},
         )
     }
 
+    PullToRefreshBox(
+        isRefreshing = uiState.isLoading,
+        onRefresh = viewModel::refresh,
+        modifier = Modifier.fillMaxSize(),
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .background(AppBackground),
         ) {
-            stickyHeader { OverviewTopBar(onNavigateToMore = onNavigateToMore) }
+            stickyHeader {
+                OverviewTopBar(
+                    onNavigateToMore = onNavigateToMore,
+                    onNavigateToGroups = onNavigateToGroups,
+                    onRefresh = viewModel::refresh,
+                    onScopeChanged = viewModel::refresh,
+                )
+            }
 
             if (uiState.isLoading) {
                 item { LoadingState() }
@@ -173,7 +217,10 @@ fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToMore: () -> Unit = {},
             } else {
                 val summary = uiState.summary
                 if (summary != null) {
-                    item { BalanceCard(summary.currentMonth, uiState.currency) }
+                    item { BalanceCard(summary.currentMonth, uiState.currency, uiState.pendingSms) }
+                    item(key = "budget_dashboard") {
+                        BudgetDashboardCard(uiState, uiState.currency, onNavigateToBudgets)
+                    }
                     item { Spacer(Modifier.height(12.dp)) }
                     item { TopCategoriesCard(summary.expenseByCategory, uiState.currency) }
                     if (uiState.transactions.isNotEmpty()) {
@@ -206,6 +253,122 @@ fun OverviewScreen(onSeeAll: () -> Unit = {}, onNavigateToMore: () -> Unit = {},
             Icon(Icons.Filled.Add, contentDescription = "Add transaction")
         }
     }
+    }
+}
+
+@Composable
+private fun BudgetDashboardCard(uiState: OverviewUiState, currency: String, onNavigateToBudgets: () -> Unit) {
+    val summary = uiState.summary ?: return
+    val month = currentMonthKey()
+    val usages = budgetUsages(
+        plans = uiState.budgetPlans,
+        month = month,
+        totalExpenses = summary.currentMonth.expenses,
+        categoryExpenses = summary.expenseByCategory,
+        categories = uiState.categories,
+    )
+    val categoryUsages = usages
+        .filter { it.plan.type == "category" }
+        .sortedByDescending { it.percentUsed }
+    val mainBudget = usages.firstOrNull { it.plan.type == "overall" } ?: categoryUsages.firstOrNull()
+    val otherBudgets = categoryUsages.filter { it.plan.id != mainBudget?.plan?.id }
+    var expanded by rememberSaveable(month, mainBudget?.plan?.id) { mutableStateOf(false) }
+
+    Spacer(Modifier.height(12.dp))
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Budgets",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary,
+                )
+                TextButton(onClick = onNavigateToBudgets) {
+                    Text("View budgets", color = TealPrimary)
+                }
+            }
+            if (mainBudget != null) {
+                BudgetSummary(mainBudget, currency)
+            } else {
+                Text("No budgets for this month", fontSize = 13.sp, color = TextSecondary)
+            }
+            if (otherBudgets.isNotEmpty()) {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "Hide category budgets" else "Show category budgets (${otherBudgets.size})", color = TealPrimary)
+                    Icon(
+                        if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null,
+                        tint = TealPrimary,
+                    )
+                }
+                if (expanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        otherBudgets.forEach { BudgetSummary(it, currency) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BudgetSummary(usage: BudgetUsage, currency: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(usage.label, modifier = Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Text(
+                "${usage.percentUsed.toInt()}% used",
+                fontSize = 12.sp,
+                color = if (usage.remaining < 0) ExpenseRed else TextSecondary,
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Spent", fontSize = 11.sp, color = TextSecondary)
+                Text(formatCurrency(usage.spent, currency), fontSize = 13.sp, color = TextPrimary)
+            }
+            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                Text("Budget", fontSize = 11.sp, color = TextSecondary)
+                Text(formatCurrency(usage.budget, currency), fontSize = 13.sp, color = TextPrimary)
+            }
+        }
+        BudgetProgressBar(usage.percentUsed)
+        Text(
+            "Remaining: ${formatCurrency(usage.remaining, currency)}",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (usage.remaining < 0) ExpenseRed else IncomeGreen,
+        )
+    }
+}
+
+@Composable
+private fun BudgetProgressBar(percent: Double) {
+    LinearProgressIndicator(
+        progress = { (percent / 100.0).coerceIn(0.0, 1.0).toFloat() },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(8.dp),
+        color = when {
+            percent >= 100.0 -> ExpenseRed
+            percent >= 75.0 -> Color(0xFFF59E0B)
+            else -> TealPrimary
+        },
+        trackColor = AppBackground,
+    )
 }
 
 @Composable
@@ -242,30 +405,20 @@ private fun ErrorState(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun OverviewTopBar(onNavigateToMore: () -> Unit = {}) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(SurfaceWhite)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("Bajeti", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .background(TealPrimary, CircleShape)
-                .clickable(onClick = onNavigateToMore),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Filled.Person, contentDescription = "More", tint = Color.White, modifier = Modifier.size(20.dp))
-        }
-    }
-}
+private fun OverviewTopBar(
+    onNavigateToMore: () -> Unit = {},
+    onNavigateToGroups: () -> Unit = {},
+    onRefresh: () -> Unit = {},
+    onScopeChanged: () -> Unit = {},
+) = GroupScopeTopBar(
+    onNavigateToMore = onNavigateToMore,
+    onNavigateToGroups = onNavigateToGroups,
+    onRefresh = onRefresh,
+    onScopeChanged = onScopeChanged,
+)
 
 @Composable
-private fun BalanceCard(stats: MonthStats, currency: String) {
+private fun BalanceCard(stats: MonthStats, currency: String, pending: com.example.bajeti.data.PendingSmsSummary?) {
     val total = stats.income + stats.expenses
     val incomeSweep = if (total > 0) (360f * (stats.income / total)).toFloat() else 0f
     val expenseSweep = if (total > 0) 360f - incomeSweep else 0f
@@ -293,6 +446,11 @@ private fun BalanceCard(stats: MonthStats, currency: String) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (com.example.bajeti.data.ApiClient.selectedGroupId() == null) Text(
+                    if (pending != null) "Preview: ${formatCurrency(pending.savedBalance + pending.balance, currency)}\n${pending.count} unsynced" else "SMS preview unavailable",
+                    color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp,
+                )
+                if (pending != null && pending.needsReview > 0) Text("${pending.needsReview} messages need review", color = Color.White.copy(alpha = 0.75f), fontSize = 10.sp)
                 Spacer(Modifier.height(14.dp))
                 AmountChip("+${formatCurrency(stats.income, currency)}", positive = true)
                 Spacer(Modifier.height(6.dp))
@@ -558,6 +716,7 @@ internal fun TransactionDetailDialog(
     isDeleting: Boolean = false,
     deleteError: String? = null,
 ) {
+    val context = LocalContext.current
     val displayName = tx.notes?.takeIf { it.isNotBlank() }
         ?: tx.smsCounterparty
         ?: tx.type.replaceFirstChar { it.uppercase() }
@@ -672,10 +831,69 @@ internal fun TransactionDetailDialog(
                             Text(tx.notes, fontSize = 14.sp, color = TextPrimary, textAlign = TextAlign.End)
                         }
                     }
+                    if (!tx.smsMessage.isNullOrBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        DialogDetailRow("SMS message") {
+                            Text(
+                                tx.smsMessage,
+                                fontSize = 14.sp,
+                                color = TextPrimary,
+                                textAlign = TextAlign.End,
+                            )
+                        }
+                    }
                     if (!tx.smsCounterparty.isNullOrBlank()) {
                         Spacer(Modifier.height(10.dp))
                         DialogDetailRow("Counterparty") {
                             Text(tx.smsCounterparty, fontSize = 14.sp, color = TextPrimary)
+                        }
+                    }
+
+                    if (tx.attachments.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        DialogDetailRow("Attachments") {
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                tx.attachments.forEach { attachment ->
+                                    val url = attachment.openUrl
+                                    if (url != null && attachment.isImageLike()) {
+                                        AsyncImage(
+                                            model = url,
+                                            contentDescription = attachment.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(150.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+                                                    )
+                                                },
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(72.dp)
+                                                .background(AppBackground, RoundedCornerShape(10.dp))
+                                                .clickable(enabled = url != null) {
+                                                    url?.let {
+                                                        context.startActivity(
+                                                            Intent(Intent.ACTION_VIEW, Uri.parse(it)),
+                                                        )
+                                                    }
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.AttachFile,
+                                                contentDescription = null,
+                                                tint = TealPrimary,
+                                                modifier = Modifier.size(28.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -692,16 +910,6 @@ internal fun TransactionDetailDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OutlinedButton(
-                            onClick = {},
-                            modifier = Modifier.weight(1f),
-                            border = BorderStroke(1.dp, DividerColor),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                        ) {
-                            Icon(Icons.Filled.Sell, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Create SMS rule", fontSize = 11.sp, maxLines = 1)
-                        }
                         Button(
                             onClick = onDeleteClick,
                             enabled = !isDeleting,

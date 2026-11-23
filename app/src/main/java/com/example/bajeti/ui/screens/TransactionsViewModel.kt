@@ -2,6 +2,7 @@ package com.example.bajeti.ui.screens
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,12 +12,16 @@ import com.example.bajeti.data.ApiClient
 import com.example.bajeti.data.apiErrorMessage
 import com.example.bajeti.data.CreateTransactionRequest
 import com.example.bajeti.data.Transaction
+import com.example.bajeti.data.TrendEntry
 import com.example.bajeti.data.UpdateTransactionRequest
+import com.example.bajeti.data.uploadTransactionAttachments
+import com.example.bajeti.widget.enqueueWidgetRefresh
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 data class TransactionsUiState(
     val transactions: List<Transaction> = emptyList(),
@@ -32,6 +37,7 @@ data class TransactionsUiState(
     val dateTo: String? = null,
     val totalIncome: Double = 0.0,
     val totalExpense: Double = 0.0,
+    val monthlyTrend: List<TrendEntry> = emptyList(),
 )
 
 private const val TAG = "TransactionsViewModel"
@@ -77,6 +83,16 @@ class TransactionsViewModel(application: Application) : AndroidViewModel(applica
         load(reset = true)
     }
 
+    fun setMonthRange(dateFrom: String, dateTo: String) {
+        _uiState.value = _uiState.value.copy(
+            typeFilter = null,
+            search = "",
+            dateFrom = dateFrom,
+            dateTo = dateTo,
+        )
+        load(reset = true)
+    }
+
     fun loadMore() {
         val state = _uiState.value
         Log.d(TAG, "loadMore() called — isLoadingMore=${state.isLoadingMore} hasMore=${state.hasMore} cursor=${state.nextCursor}")
@@ -86,15 +102,18 @@ class TransactionsViewModel(application: Application) : AndroidViewModel(applica
 
     fun retry() = load(reset = true)
 
-    fun createTransaction(request: CreateTransactionRequest, onDone: (success: Boolean, errorMessage: String?) -> Unit) {
+    fun createTransaction(request: CreateTransactionRequest, attachmentUris: List<Uri> = emptyList(), onDone: (success: Boolean, errorMessage: String?) -> Unit) {
         viewModelScope.launch {
             try {
                 val token = getJwtToken() ?: error("Not authenticated")
-                val response = ApiClient.smsApi.createTransaction("Bearer $token", request)
+                val auth = "Bearer $token"
+                val response = ApiClient.smsApi.createTransaction(auth, request)
                 if (response.status == "duplicate") {
                     onDone(false, response.message ?: "This transaction is already saved.")
                     return@launch
                 }
+                uploadTransactionAttachments(getApplication(), auth, response.id, attachmentUris)
+                enqueueWidgetRefresh(getApplication())
                 onDone(true, null)
                 reloadAfterAction()
             } catch (e: Exception) {
@@ -104,11 +123,13 @@ class TransactionsViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    fun updateTransaction(id: String, request: UpdateTransactionRequest, onDone: (success: Boolean) -> Unit) {
+    fun updateTransaction(id: String, request: UpdateTransactionRequest, attachmentUris: List<Uri> = emptyList(), onDone: (success: Boolean) -> Unit) {
         viewModelScope.launch {
             try {
                 val token = getJwtToken() ?: error("Not authenticated")
-                ApiClient.smsApi.updateTransaction("Bearer $token", id, request)
+                val auth = "Bearer $token"
+                ApiClient.smsApi.updateTransaction(auth, id, request)
+                uploadTransactionAttachments(getApplication(), auth, id, attachmentUris)
                 onDone(true)
                 reloadAfterAction()
             } catch (e: Exception) {
@@ -136,9 +157,11 @@ class TransactionsViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             try {
                 val token = getJwtToken() ?: error("Not authenticated")
+                val auth = "Bearer $token"
+                val settings = ApiClient.refreshSharedSettings(auth)
                 val s = _uiState.value
                 val response = ApiClient.summaryApi.getTransactions(
-                    authorization = "Bearer $token",
+                    authorization = auth,
                     limit = 20,
                     cursor = null,
                     type = s.typeFilter,
@@ -146,12 +169,19 @@ class TransactionsViewModel(application: Application) : AndroidViewModel(applica
                     dateTo = s.dateTo,
                     search = s.search.takeIf { it.isNotBlank() },
                 )
+                val summary = ApiClient.summaryApi.getSummary(
+                    authorization = auth,
+                    month = currentMonth(),
+                    trendMonths = 12,
+                )
                 _uiState.value = _uiState.value.copy(
+                    currency = settings.currency,
                     transactions = response.transactions,
                     nextCursor = response.nextCursor,
                     hasMore = response.nextCursor != null,
                     totalIncome = response.totalIncome,
                     totalExpense = response.totalExpense,
+                    monthlyTrend = summary.trend,
                     error = null,
                 )
             } catch (_: Exception) {}
@@ -177,11 +207,22 @@ class TransactionsViewModel(application: Application) : AndroidViewModel(applica
 
             try {
                 val token = getJwtToken() ?: error("Not authenticated")
+                val auth = "Bearer $token"
+                val settings = if (reset) ApiClient.refreshSharedSettings(auth) else null
+                val summary = if (reset) {
+                    ApiClient.summaryApi.getSummary(
+                        authorization = auth,
+                        month = currentMonth(),
+                        trendMonths = 12,
+                    )
+                } else {
+                    null
+                }
                 val cursor = if (reset) null else _uiState.value.nextCursor
                 val s = _uiState.value
                 Log.d(TAG, "Fetching — limit=20 cursor=$cursor type=${s.typeFilter} search=${s.search} dateFrom=${s.dateFrom} dateTo=${s.dateTo}")
                 val response = ApiClient.summaryApi.getTransactions(
-                    authorization = "Bearer $token",
+                    authorization = auth,
                     limit = 20,
                     cursor = cursor,
                     type = s.typeFilter,
@@ -196,11 +237,13 @@ class TransactionsViewModel(application: Application) : AndroidViewModel(applica
                     isLoading = false,
                     isLoadingMore = false,
                     error = null,
+                    currency = settings?.currency ?: _uiState.value.currency,
                     transactions = merged,
                     nextCursor = response.nextCursor,
                     hasMore = response.nextCursor != null,
                     totalIncome = response.totalIncome,
                     totalExpense = response.totalExpense,
+                    monthlyTrend = summary?.trend ?: _uiState.value.monthlyTrend,
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load transactions", e)
@@ -220,5 +263,13 @@ class TransactionsViewModel(application: Application) : AndroidViewModel(applica
         }
     } catch (_: Exception) {
         null
+    }
+
+    private fun currentMonth(): String {
+        val calendar = Calendar.getInstance()
+        return "%04d-%02d".format(
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH) + 1,
+        )
     }
 }

@@ -24,11 +24,9 @@ import com.example.bajeti.data.SmsCategory
 import com.example.bajeti.data.SmsImportResult
 import com.example.bajeti.data.SmsPreferences
 import com.example.bajeti.data.SmsPreviewRequest
-import com.example.bajeti.data.logSmsPreviewError
-import com.example.bajeti.data.logSmsPreviewRequest
-import com.example.bajeti.data.logSmsPreviewResponse
 import com.example.bajeti.data.SmsRepository
 import com.example.bajeti.data.smsDataStore
+import com.example.bajeti.widget.enqueueWidgetRefresh
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +55,7 @@ sealed interface PreviewState {
         val needsCategory: Boolean,
         val isSaving: Boolean = false,
         val smsIdempotencyKey: String? = null,
+        val accountReference: String? = null,
     ) : PreviewState
     object Saved : PreviewState
     data class Duplicate(val message: String) : PreviewState
@@ -95,6 +94,7 @@ class SenderDetailViewModel(
 
     fun refreshMessages() {
         viewModelScope.launch {
+            getJwtToken()?.let { token -> runCatching { com.example.bajeti.data.SmsInboxSync(getApplication()).uploadAndReconcile(token) } }
             val startDate = prefs.getStartDate(sender)
             val lastImported = repo.getLastImportedTimestamp(sender)
             val messages = repo.loadNewMessages(sender)
@@ -141,12 +141,10 @@ class SenderDetailViewModel(
                     message = message.body,
                     timestamp = message.timestampMillis,
                 )
-                logSmsPreviewRequest(request)
                 val response = ApiClient.smsApi.previewSms(
                     authorization = "Bearer $token",
                     request = request,
                 )
-                logSmsPreviewResponse(response)
                 when (response.status) {
                     "ignored" -> _uiState.update {
                         it.copy(previewState = PreviewState.Ignored(
@@ -154,15 +152,22 @@ class SenderDetailViewModel(
                         ))
                     }
                     "ready", "needs_category" -> {
-                        val preview = response.preview!!
+                        val preview = response.preview!!.let { parsedPreview ->
+                            if (parsedPreview.smsMessage.isNullOrBlank()) {
+                                parsedPreview.copy(smsMessage = message.body)
+                            } else {
+                                parsedPreview
+                            }
+                        }
                         val senderAccount = senderLinkedAccount()
                         _uiState.update {
                             it.copy(previewState = PreviewState.Ready(
                                 messageId = message.id,
                                 preview = preview,
+                                accountReference = response.parsed?.accountReference,
                                 editedAmount = preview.amount.toBigDecimal().stripTrailingZeros().toPlainString(),
                                 editedDate = preview.date,
-                                editedNotes = preview.notes,
+                                editedNotes = "",
                                 editedCategoryId = preview.categoryId,
                                 editedCharges = if (preview.type == "transfer") {
                                     ""
@@ -193,7 +198,6 @@ class SenderDetailViewModel(
                     }
                 }
             } catch (e: Exception) {
-                logSmsPreviewError("preview failed", e)
                 _uiState.update {
                     it.copy(previewState = PreviewState.Error(e.apiErrorMessage("Preview failed")))
                 }
@@ -219,6 +223,64 @@ class SenderDetailViewModel(
     fun updateCategory(categoryId: String) {
         val current = _uiState.value.previewState as? PreviewState.Ready ?: return
         _uiState.update { it.copy(previewState = current.copy(editedCategoryId = categoryId)) }
+    }
+
+    fun updateTransactionType(type: String) {
+        if (type !in setOf("income", "expense", "transfer")) return
+        val current = _uiState.value.previewState as? PreviewState.Ready ?: return
+        if (current.preview.type == type) return
+
+        val categoriesForType = _uiState.value.categories.filter { it.type == type }
+        val categoryId = current.editedCategoryId
+            ?.takeIf { selected -> categoriesForType.any { it.id == selected } }
+            ?: categoriesForType.firstOrNull { it.isDefault }?.id
+            ?: categoriesForType.firstOrNull()?.id
+        val fallbackTransferFromId = current.preview.initialTransferFromId()
+            ?: current.preview.accountId
+            ?: _uiState.value.accounts.firstOrNull { it.isDefault }?.id
+        val fallbackTransferFromName = current.preview.initialTransferFromName()
+            ?: current.preview.accountName
+            ?: _uiState.value.accounts.firstOrNull { it.id == fallbackTransferFromId }?.name
+        val editedCharges = if (type == "transfer") {
+            ""
+        } else {
+            current.editedCharges.ifBlank {
+                current.preview.transactionCharges.let { charges ->
+                    if (charges % 1.0 == 0.0) charges.toLong().toString() else charges.toString()
+                }
+            }
+        }
+
+        _uiState.update {
+            it.copy(
+                previewState = current.copy(
+                    preview = current.preview.copy(type = type),
+                    editedCategoryId = categoryId,
+                    editedCharges = editedCharges,
+                    editedFromAccountId = if (type == "transfer") {
+                        current.editedFromAccountId ?: fallbackTransferFromId
+                    } else {
+                        null
+                    },
+                    editedFromAccountName = if (type == "transfer") {
+                        current.editedFromAccountName ?: fallbackTransferFromName
+                    } else {
+                        null
+                    },
+                    editedToAccountId = if (type == "transfer") {
+                        current.editedToAccountId ?: current.preview.initialTransferToId()
+                    } else {
+                        null
+                    },
+                    editedToAccountName = if (type == "transfer") {
+                        current.editedToAccountName ?: current.preview.initialTransferToName()
+                    } else {
+                        null
+                    },
+                    needsCategory = categoryId == null,
+                ),
+            )
+        }
     }
 
     fun updateCharges(value: String) {
@@ -299,6 +361,7 @@ class SenderDetailViewModel(
                         categoryId = categoryId,
                         date = ready.editedDate,
                         notes = ready.editedNotes,
+                        smsMessage = ready.preview.smsMessage,
                         type = ready.preview.type,
                         idempotencyKey = idempotencyKey,
                         transactionCharges = if (ready.preview.type != "transfer") charges else null,
@@ -321,6 +384,7 @@ class SenderDetailViewModel(
                         )
                     }
                 } else {
+                    enqueueWidgetRefresh(getApplication())
                     _uiState.update { state ->
                         state.copy(
                             previewState = PreviewState.Saved,
@@ -339,6 +403,7 @@ class SenderDetailViewModel(
     fun ignoreMessage(message: DeviceSmsMessage) {
         viewModelScope.launch {
             prefs.addDismissedId(sender, message.id)
+            com.example.bajeti.data.scheduleSmsInbox(getApplication())
             _uiState.update { state ->
                 state.copy(messages = state.messages.filter { it.id != message.id })
             }
@@ -357,6 +422,7 @@ class SenderDetailViewModel(
                 _uiState.update { it.copy(importProgress = "Batch $done / $total") }
             }
             if (result.error == null) repo.finishImport(sender)
+            if (result.created > 0) enqueueWidgetRefresh(getApplication())
             val refreshed = repo.loadNewMessages(sender)
             val lastImported = repo.getLastImportedTimestamp(sender)
             _uiState.update {

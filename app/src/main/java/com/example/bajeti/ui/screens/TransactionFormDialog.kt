@@ -1,6 +1,9 @@
 package com.example.bajeti.ui.screens
 
 import android.app.DatePickerDialog
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sms
@@ -54,8 +58,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +69,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
 import com.clerk.api.Clerk
 import com.clerk.api.network.serialization.ClerkResult
 import com.example.bajeti.data.Account
@@ -77,12 +84,11 @@ import com.example.bajeti.data.initialTransferFromName
 import com.example.bajeti.data.initialTransferToId
 import com.example.bajeti.data.initialTransferToName
 import com.example.bajeti.data.resolveTransactionAccountFields
-import com.example.bajeti.data.logSmsPreviewError
-import com.example.bajeti.data.logSmsPreviewRequest
-import com.example.bajeti.data.logSmsPreviewResponse
 import com.example.bajeti.data.Transaction
 import com.example.bajeti.data.UpdateTransactionRequest
 import com.example.bajeti.data.displayCategoryName
+import com.example.bajeti.data.displayName
+import com.example.bajeti.data.openUrl
 import com.example.bajeti.ui.theme.AppBackground
 import com.example.bajeti.ui.theme.DividerColor
 import com.example.bajeti.ui.theme.ExpenseRed
@@ -98,8 +104,9 @@ import java.util.Locale
 @Composable
 internal fun TransactionFormDialog(
     existing: Transaction? = null,
-    onCreate: ((CreateTransactionRequest) -> Unit)? = null,
-    onEdit: ((UpdateTransactionRequest) -> Unit)? = null,
+    initialRequest: CreateTransactionRequest? = null,
+    onCreate: ((CreateTransactionRequest, List<Uri>) -> Unit)? = null,
+    onEdit: ((UpdateTransactionRequest, List<Uri>) -> Unit)? = null,
     onDismiss: () -> Unit,
     isSaving: Boolean = false,
     saveError: String? = null,
@@ -111,21 +118,22 @@ internal fun TransactionFormDialog(
     // ── Form state ──────────────────────────────────────────────────────────
     var amount by remember {
         mutableStateOf(
-            existing?.amount?.let {
+            (existing?.amount ?: initialRequest?.amount)?.let {
                 if (it % 1.0 == 0.0) it.toLong().toString() else it.toString()
             } ?: ""
         )
     }
-    var type by remember { mutableStateOf(existing?.type ?: "expense") }
-    var notes by remember { mutableStateOf(existing?.notes ?: "") }
-    var date by remember { mutableStateOf(existing?.date ?: todayString()) }
+    var type by remember { mutableStateOf(existing?.type ?: initialRequest?.type ?: "expense") }
+    var notes by remember { mutableStateOf(existing?.notes ?: initialRequest?.notes ?: "") }
+    var smsMessage by remember { mutableStateOf(existing?.smsMessage ?: initialRequest?.smsMessage) }
+    var date by remember { mutableStateOf(existing?.date ?: initialRequest?.date ?: todayString()) }
     var selectedCategoryId by remember {
-        mutableStateOf(existing?.categoryId ?: existing?.category?.id)
+        mutableStateOf(existing?.categoryId ?: existing?.category?.id ?: initialRequest?.categoryId)
     }
     var selectedCategoryName by remember { mutableStateOf(existing?.displayCategoryName) }
     var transactionCharges by remember {
         mutableStateOf(
-            existing?.transactionCharges?.let {
+            (existing?.transactionCharges ?: initialRequest?.transactionCharges)?.let {
                 if (it % 1.0 == 0.0) it.toLong().toString() else it.toString()
             } ?: ""
         )
@@ -135,9 +143,15 @@ internal fun TransactionFormDialog(
     var loadingCategories by remember { mutableStateOf(true) }
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
     var loadingAccounts by remember { mutableStateOf(true) }
+    var attachmentUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val attachmentPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isNotEmpty()) attachmentUris = (attachmentUris + uris).distinct()
+    }
     // For income/expense — null means "Wallet (default)"
     var selectedAccountId by remember {
-        mutableStateOf(if (existing?.type != "transfer") existing?.accountId else null)
+        mutableStateOf(if (type != "transfer") existing?.accountId ?: initialRequest?.accountId else null)
     }
     var selectedAccountName by remember {
         mutableStateOf(if (existing?.type != "transfer") existing?.accountName else null)
@@ -148,6 +162,7 @@ internal fun TransactionFormDialog(
             when {
                 existing?.type == "transfer" && existing.transferLeg == "out" -> existing.accountId
                 existing?.type == "transfer" && existing.transferLeg == "in" -> existing.counterAccountId
+                initialRequest?.type == "transfer" -> initialRequest.fromAccountId
                 else -> null
             }
         )
@@ -166,6 +181,7 @@ internal fun TransactionFormDialog(
             when {
                 existing?.type == "transfer" && existing.transferLeg == "out" -> existing.counterAccountId
                 existing?.type == "transfer" && existing.transferLeg == "in" -> existing.accountId
+                initialRequest?.type == "transfer" -> initialRequest.toAccountId
                 else -> null
             }
         )
@@ -185,6 +201,8 @@ internal fun TransactionFormDialog(
     var showDatePicker by remember { mutableStateOf(false) }
 
     // ── Paste SMS state ─────────────────────────────────────────────────────
+    var ruleCounterparty by remember { mutableStateOf(existing?.smsCounterparty) }
+    var ruleAccountReference by remember { mutableStateOf<String?>(null) }
     var showPasteSms by remember { mutableStateOf(false) }
     var isPreviewing by remember { mutableStateOf(false) }
     var previewError by remember { mutableStateOf<String?>(null) }
@@ -204,6 +222,11 @@ internal fun TransactionFormDialog(
                 if (selectedCategoryId == null && existing?.displayCategoryName != null) {
                     categories.find { it.name == existing.displayCategoryName }?.let {
                         selectedCategoryId = it.id
+                        selectedCategoryName = it.name
+                    }
+                }
+                if (selectedCategoryName == null && selectedCategoryId != null) {
+                    categories.find { it.id == selectedCategoryId }?.let {
                         selectedCategoryName = it.name
                     }
                 }
@@ -284,25 +307,25 @@ internal fun TransactionFormDialog(
                             message = smsText,
                             timestamp = System.currentTimeMillis(),
                         )
-                        logSmsPreviewRequest(request)
                         val response = ApiClient.smsApi.previewSms(
                             authorization = "Bearer $token",
                             request = request,
                         )
-                        logSmsPreviewResponse(response)
                         when (response.status) {
                             "ignored" -> {
                                 previewError = response.reason ?: "Could not parse this SMS as a transaction"
                             }
                             "ready", "needs_category" -> {
                                 val preview = response.preview!!
+                                ruleCounterparty = preview.smsCounterparty
+                                ruleAccountReference = response.parsed?.accountReference
                                 // Populate form fields
                                 amount = preview.amount.toBigDecimal().stripTrailingZeros().toPlainString()
                                 previousType = type
                                 type = preview.type
                                 previousType = preview.type
                                 date = preview.date
-                                notes = preview.notes
+                                smsMessage = preview.smsMessage
                                 if (preview.categoryId != null) {
                                     val cat = categories.find { it.id == preview.categoryId }
                                     selectedCategoryId = preview.categoryId
@@ -339,7 +362,6 @@ internal fun TransactionFormDialog(
                             }
                         }
                     } catch (e: Exception) {
-                        logSmsPreviewError("preview failed", e)
                         previewError = e.apiErrorMessage("Could not preview SMS")
                     } finally {
                         isPreviewing = false
@@ -438,6 +460,7 @@ internal fun TransactionFormDialog(
                     .padding(20.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
+                TransactionRuleButton(type, selectedCategoryId, ruleCounterparty, ruleAccountReference, selectedToAccountId, enabled = !isSaving)
                 // Header row: title + paste SMS button + close
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -625,6 +648,23 @@ internal fun TransactionFormDialog(
 
                 Spacer(Modifier.height(12.dp))
 
+                if (!smsMessage.isNullOrBlank()) {
+                    FormFieldLabel("SMS message")
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        smsMessage.orEmpty(),
+                        fontSize = 13.sp,
+                        color = TextSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 160.dp)
+                            .background(AppBackground, RoundedCornerShape(8.dp))
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+
                 // Notes
                 FormFieldLabel("Notes")
                 Spacer(Modifier.height(6.dp))
@@ -647,6 +687,16 @@ internal fun TransactionFormDialog(
                             .heightIn(min = 56.dp),
                     )
                 }
+
+                Spacer(Modifier.height(12.dp))
+                AttachmentPickerSection(
+                    selectedUris = attachmentUris,
+                    existingAttachments = existing?.attachments.orEmpty(),
+                    onPick = { attachmentPicker.launch("*/*") },
+                    onRemoveSelected = { uri ->
+                        attachmentUris = attachmentUris.filterNot { it == uri }
+                    },
+                )
 
                 if (saveError != null) {
                     Spacer(Modifier.height(8.dp))
@@ -699,12 +749,15 @@ internal fun TransactionFormDialog(
                                         categoryId = catId,
                                         date = date,
                                         notes = notes,
+                                        smsMessage = smsMessage,
                                         type = type,
                                         transactionCharges = if (type != "transfer") charges else null,
                                         accountId = accountFields.accountId,
                                         fromAccountId = accountFields.fromAccountId,
                                         toAccountId = accountFields.toAccountId,
-                                    )
+                                        attachments = existing?.attachments,
+                                    ),
+                                    attachmentUris,
                                 )
                             } else {
                                 onCreate?.invoke(
@@ -713,13 +766,15 @@ internal fun TransactionFormDialog(
                                         categoryId = catId,
                                         date = date,
                                         notes = notes,
+                                        smsMessage = smsMessage,
                                         type = type,
                                         idempotencyKey = smsIdempotencyKey,
                                         transactionCharges = if (type != "transfer") charges else null,
                                         accountId = accountFields.accountId,
                                         fromAccountId = accountFields.fromAccountId,
                                         toAccountId = accountFields.toAccountId,
-                                    )
+                                    ),
+                                    attachmentUris,
                                 )
                             }
                         },
@@ -746,6 +801,96 @@ internal fun TransactionFormDialog(
 // ─────────────────────────────────────────────────────────────────────────────
 // Paste SMS dialog
 // ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun AttachmentPickerSection(
+    selectedUris: List<Uri>,
+    existingAttachments: List<com.example.bajeti.data.TransactionAttachment>,
+    onPick: () -> Unit,
+    onRemoveSelected: (Uri) -> Unit,
+) {
+    val context = LocalContext.current
+    FormFieldLabel("Attachments")
+    Spacer(Modifier.height(6.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(AppBackground, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(
+            onClick = onPick,
+            border = BorderStroke(1.dp, DividerColor),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = TealPrimary),
+        ) {
+            Icon(Icons.Filled.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Add image or file", fontSize = 13.sp)
+        }
+
+        existingAttachments.forEach { attachment ->
+            val url = attachment.openUrl
+            if (url != null && attachment.isImageLike()) {
+                AsyncImage(
+                    model = url,
+                    contentDescription = attachment.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                )
+            } else {
+                AttachmentLabel(attachment.displayName)
+            }
+        }
+
+        selectedUris.forEach { uri ->
+            val isImage = context.contentResolver.getType(uri)?.startsWith("image/") == true
+            if (isImage) {
+                AsyncImage(
+                    model = uri,
+                    contentDescription = "Selected attachment",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                )
+            } else {
+                AttachmentLabel(uri.lastPathSegment?.substringAfterLast('/') ?: "Selected attachment")
+            }
+            TextButton(onClick = { onRemoveSelected(uri) }) {
+                Text("Remove", color = ExpenseRed, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentLabel(name: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(72.dp)
+            .background(SurfaceWhite, RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Filled.AttachFile, contentDescription = name, tint = TealPrimary, modifier = Modifier.size(28.dp))
+    }
+}
+
+private fun com.example.bajeti.data.TransactionAttachment.isImageLike(): Boolean {
+    val resourceType = resourceType ?: resource_type
+    val name = displayName.lowercase(Locale.US)
+    return resourceType == "image" ||
+        name.endsWith(".jpg") ||
+        name.endsWith(".jpeg") ||
+        name.endsWith(".png") ||
+        name.endsWith(".webp") ||
+        name.endsWith(".gif")
+}
 
 @Composable
 private fun PasteSmsDialog(
@@ -805,9 +950,9 @@ private fun PasteSmsDialog(
                     placeholder = { Text("Paste SMS here…", fontSize = 13.sp, color = TextSecondary) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp),
+                        .heightIn(min = 120.dp, max = 240.dp),
                     enabled = !isLoading,
-                    maxLines = 8,
+                    maxLines = Int.MAX_VALUE,
                     shape = RoundedCornerShape(10.dp),
                     colors = TextFieldDefaults.colors(
                         focusedIndicatorColor = TealPrimary,

@@ -13,6 +13,7 @@ import com.example.bajeti.data.SmsImportResult
 import com.example.bajeti.data.SmsPreferences
 import com.example.bajeti.data.SmsRepository
 import com.example.bajeti.data.smsDataStore
+import com.example.bajeti.widget.enqueueWidgetRefresh
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +43,7 @@ data class SmsUiState(
     val allSenders: List<String> = emptyList(),
     val watchedSenders: Set<String> = emptySet(),
     val syncCursors: Map<String, Long> = emptyMap(),
+    val waitingMessageCounts: Map<String, Int> = emptyMap(),
     val importingFor: Set<String> = emptySet(),
     val importProgress: Map<String, String> = emptyMap(),
     val lastResult: SmsImportResult? = null,
@@ -65,23 +67,53 @@ class SmsViewModel(application: Application) : AndroidViewModel(application) {
                     senders.forEach { sender -> put(sender, prefs.getCursor(sender)) }
                 }
                 _uiState.update { it.copy(watchedSenders = senders, syncCursors = cursors) }
+                if (_uiState.value.hasPermission) {
+                    refreshWaitingMessageCounts(senders)
+                    com.example.bajeti.data.scheduleSmsInbox(getApplication())
+                }
             }
         }
     }
 
     fun onPermissionResult(granted: Boolean) {
         _uiState.update { it.copy(hasPermission = granted, isCheckingPermission = false) }
-        if (granted) refreshSenders()
+        if (granted) {
+            com.example.bajeti.data.scheduleSmsInbox(getApplication())
+            refreshSenders()
+            refreshWaitingMessageCounts()
+        }
     }
 
     fun refreshSyncCursors() {
         viewModelScope.launch {
+            getJwtToken()?.let { token -> runCatching { com.example.bajeti.data.SmsInboxSync(getApplication()).uploadAndReconcile(token) } }
             val senders = _uiState.value.watchedSenders
             if (senders.isEmpty()) return@launch
             val cursors = buildMap {
                 senders.forEach { sender -> put(sender, prefs.getCursor(sender)) }
             }
             _uiState.update { it.copy(syncCursors = cursors) }
+            refreshWaitingMessageCounts(senders)
+        }
+    }
+
+    private fun refreshWaitingMessageCounts(
+        senders: Set<String> = _uiState.value.watchedSenders,
+    ) {
+        if (!_uiState.value.hasPermission) return
+        viewModelScope.launch {
+            val counts = buildMap {
+                senders.forEach { sender ->
+                    put(sender, runCatching { repo.loadNewMessages(sender).size }.getOrDefault(0))
+                }
+            }
+            _uiState.update { state ->
+                state.copy(
+                    waitingMessageCounts = state.waitingMessageCounts
+                        .filterKeys { it in state.watchedSenders }
+                        .plus(counts.filterKeys { it in state.watchedSenders })
+                )
+            }
         }
     }
 
@@ -234,12 +266,15 @@ class SmsViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (result.error == null) repo.finishImport(sender)
+            if (result.created > 0) enqueueWidgetRefresh(getApplication())
             val newCursor = prefs.getCursor(sender)
+            val waitingCount = runCatching { repo.loadNewMessages(sender).size }.getOrDefault(0)
             _uiState.update { state ->
                 state.copy(
                     importingFor = state.importingFor - sender,
                     importProgress = state.importProgress - sender,
                     syncCursors = state.syncCursors + (sender to newCursor),
+                    waitingMessageCounts = state.waitingMessageCounts + (sender to waitingCount),
                     lastResult = result,
                     lastResultSender = sender,
                 )
@@ -274,12 +309,19 @@ class SmsViewModel(application: Application) : AndroidViewModel(application) {
                 aggregated = aggregated + result
                 updatedCursors[sender] = prefs.getCursor(sender)
             }
+            if (aggregated.created > 0) enqueueWidgetRefresh(getApplication())
 
+            val updatedWaitingCounts = buildMap {
+                senders.forEach { sender ->
+                    put(sender, runCatching { repo.loadNewMessages(sender).size }.getOrDefault(0))
+                }
+            }
             _uiState.update { state ->
                 state.copy(
                     importingFor = emptySet(),
                     importProgress = emptyMap(),
                     syncCursors = updatedCursors,
+                    waitingMessageCounts = state.waitingMessageCounts + updatedWaitingCounts,
                     lastResult = aggregated,
                     lastResultSender = "All senders",
                 )

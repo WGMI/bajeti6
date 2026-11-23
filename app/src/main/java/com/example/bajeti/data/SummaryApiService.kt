@@ -1,23 +1,37 @@
 package com.example.bajeti.data
 
+import android.content.Context
 import okhttp3.Interceptor
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody
 import okhttp3.Response
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import io.sentry.okhttp.SentryOkHttpInterceptor
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.HTTP
 import retrofit2.http.Header
+import retrofit2.http.Multipart
 import retrofit2.http.PATCH
+import retrofit2.http.Part
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface SummaryApiService {
+    @DELETE("api/account")
+    suspend fun deleteUserAccount(
+        @Header("Authorization") authorization: String,
+    ): DeleteUserAccountResponse
+
     @GET("api/accounts")
     suspend fun getAccounts(
         @Header("Authorization") authorization: String,
@@ -41,6 +55,24 @@ interface SummaryApiService {
         @Header("Authorization") authorization: String,
         @Path("id") id: String,
     ): DeleteAccountResponse
+
+    @GET("api/budgets")
+    suspend fun getBudgets(
+        @Header("Authorization") authorization: String,
+        @Query("month") month: String? = null,
+    ): List<BudgetPlan>
+
+    @POST("api/budgets")
+    suspend fun upsertBudget(
+        @Header("Authorization") authorization: String,
+        @Body request: UpsertBudgetPlanRequest,
+    ): BudgetPlan
+
+    @DELETE("api/budgets/{id}")
+    suspend fun deleteBudget(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: String,
+    ): DeleteBudgetPlanResponse
 
     @GET("api/categories")
     suspend fun getCategories(
@@ -81,6 +113,17 @@ interface SummaryApiService {
         @Header("Authorization") authorization: String,
     ): SettingsOptionsResponse
 
+    @GET("api/settings")
+    suspend fun getSettings(
+        @Header("Authorization") authorization: String,
+    ): SharedSettingsResponse
+
+    @PATCH("api/settings")
+    suspend fun updateSettings(
+        @Header("Authorization") authorization: String,
+        @Body request: UpdateSharedSettingsRequest,
+    ): SharedSettingsResponse
+
     @GET("api/transactions")
     suspend fun getTransactions(
         @Header("Authorization") authorization: String,
@@ -92,7 +135,103 @@ interface SummaryApiService {
         @Query("dateTo") dateTo: String? = null,
         @Query("search") search: String? = null,
     ): TransactionsResponse
+
+    @POST("api/assistant/query")
+    suspend fun queryAssistant(
+        @Header("Authorization") authorization: String,
+        @Body request: AssistantQueryRequest,
+    ): AssistantQueryResponse
+
+    @GET("api/groups")
+    suspend fun getGroups(
+        @Header("Authorization") authorization: String,
+    ): GroupsResponse
+
+    @POST("api/groups")
+    suspend fun createGroup(
+        @Header("Authorization") authorization: String,
+        @Body request: CreateGroupRequest,
+    ): GroupSummary
+
+    @GET("api/groups/{id}")
+    suspend fun getGroupDetail(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: String,
+    ): GroupDetailResponse
+
+    @PATCH("api/groups/{id}")
+    suspend fun updateGroup(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: String,
+        @Body request: UpdateGroupRequest,
+    ): GroupSummary
+
+    @POST("api/groups/{id}/invites")
+    suspend fun createGroupInvite(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: String,
+        @Body request: CreateGroupInviteRequest,
+    ): GroupInvite
+
+    @GET("api/group-invites/{token}")
+    suspend fun getGroupInvite(
+        @Path("token") token: String,
+    ): GroupInvitePreview
+
+    @POST("api/group-invites/{token}")
+    suspend fun acceptGroupInvite(
+        @Header("Authorization") authorization: String,
+        @Path("token") token: String,
+    ): AcceptGroupInviteResponse
+
+    @Multipart
+    @POST("api/attachments/upload")
+    suspend fun uploadAttachment(
+        @Header("Authorization") authorization: String,
+        @Part file: MultipartBody.Part,
+        @Part("transactionId") transactionId: RequestBody,
+    ): TransactionAttachment
+
+    @GET("api/counterparty-rules")
+    suspend fun getCounterpartyRules(
+        @Header("Authorization") authorization: String,
+    ): CounterpartyRulesResponse
+
+    @POST("api/counterparty-rules")
+    suspend fun createCounterpartyRule(
+        @Header("Authorization") authorization: String,
+        @Body request: UpsertCounterpartyRuleRequest,
+    ): CounterpartyRuleUpsertResponse
+
+    @PATCH("api/counterparty-rules/{id}")
+    suspend fun updateCounterpartyRule(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: String,
+        @Body request: UpsertCounterpartyRuleRequest,
+    ): CounterpartyRuleUpsertResponse
+
+    @DELETE("api/counterparty-rules/{id}")
+    suspend fun deleteCounterpartyRule(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: String,
+    ): DeleteCounterpartyRuleResponse
+
+    @GET("api/counterparty-suggestions")
+    suspend fun getCounterpartySuggestions(
+        @Header("Authorization") authorization: String,
+    ): CounterpartySuggestionsResponse
+
+    @GET("api/counterparty-messages")
+    suspend fun getCounterpartyMessages(
+        @Header("Authorization") authorization: String,
+        @Query("counterpartyKey") counterpartyKey: String,
+        @Query("transactionType") transactionType: String,
+    ): CounterpartyMessagesResponse
 }
+
+data class DeleteUserAccountResponse(
+    val ok: Boolean,
+)
 
 private class RetryInterceptor(private val maxAttempts: Int = 3) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -119,12 +258,67 @@ private class RetryInterceptor(private val maxAttempts: Int = 3) : Interceptor {
 
 object ApiClient {
     const val BASE_URL = "https://bajeti-v2.vercel.app/"
+    private const val PREFS_NAME = "bajeti_settings"
+    private const val SELECTED_GROUP_ID_KEY = "selected_group_id"
+
+    @Volatile
+    private var appContext: Context? = null
+    private val _selectedGroupIdFlow = MutableStateFlow<String?>(null)
+    val selectedGroupIdFlow: StateFlow<String?> = _selectedGroupIdFlow.asStateFlow()
+
+    fun initialize(context: Context) {
+        appContext = context.applicationContext
+        _selectedGroupIdFlow.value = selectedGroupId()
+    }
+
+    fun selectedGroupId(): String? =
+        appContext
+            ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.getString(SELECTED_GROUP_ID_KEY, null)
+            ?.takeIf { it.isNotBlank() }
+
+    fun setSelectedGroupId(groupId: String?) {
+        val normalized = groupId?.takeIf { it.isNotBlank() }
+        appContext
+            ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.apply {
+                if (normalized == null) remove(SELECTED_GROUP_ID_KEY) else putString(SELECTED_GROUP_ID_KEY, normalized)
+            }
+            ?.apply()
+        _selectedGroupIdFlow.value = normalized
+    }
+
+    suspend fun refreshSharedSettings(authorization: String): SharedSettingsResponse {
+        val settings = summaryApi.getSettings(authorization)
+        appContext
+            ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString("currency", settings.currency)
+            ?.putString("date_format", settings.dateFormat)
+            ?.putString("first_day_of_week", settings.firstDayOfWeek)
+            ?.putString("sms_transaction_date_source", settings.smsTransactionDateSource)
+            ?.apply()
+        return settings
+    }
 
     private val retrofit by lazy {
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val selectedGroupId = selectedGroupId()
+                val request = if (selectedGroupId != null) {
+                    chain.request().newBuilder()
+                        .header("x-bajeti-group-id", selectedGroupId)
+                        .build()
+                } else {
+                    chain.request()
+                }
+                chain.proceed(request)
+            }
             .addInterceptor(RetryInterceptor())
+            .addInterceptor(SentryOkHttpInterceptor())
             .build()
 
         Retrofit.Builder()

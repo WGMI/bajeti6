@@ -11,6 +11,7 @@ data class PreviewTransaction(
     val categoryId: String?,
     val date: String,
     val notes: String,
+    val smsMessage: String? = null,
     val type: String,
     val smsCounterparty: String? = null,
     val smsCounterpartyKey: String? = null,
@@ -66,8 +67,21 @@ fun canSaveTransferPreview(
 data class SmsPreviewResponse(
     val status: String,
     val reason: String?,
+    val parsed: ParsedSms? = null,
     val preview: PreviewTransaction?,
     val smsIdempotencyKey: String?,
+)
+
+data class ParsedSms(
+    val message: String? = null,
+    val type: String? = null,
+    val amount: Double = 0.0,
+    val date: String? = null,
+    val charges: Double = 0.0,
+    val transactionRef: String? = null,
+    val counterparty: String? = null,
+    val counterpartyKey: String? = null,
+    val accountReference: String? = null,
 )
 
 data class SmsCategory(
@@ -82,12 +96,14 @@ data class CreateTransactionRequest(
     val categoryId: String,
     val date: String,
     val notes: String,
+    val smsMessage: String? = null,
     val type: String,
     val idempotencyKey: String? = null,
     val transactionCharges: Double? = null,
     val accountId: String? = null,
     val fromAccountId: String? = null,
     val toAccountId: String? = null,
+    val attachments: List<TransactionAttachment>? = null,
 )
 
 data class CreateTransactionResponse(
@@ -96,6 +112,7 @@ data class CreateTransactionResponse(
     val categoryId: String? = null,
     val date: String? = null,
     val notes: String? = null,
+    val smsMessage: String? = null,
     val type: String? = null,
     val transactionCharges: Double? = null,
     val status: String,
@@ -107,11 +124,13 @@ data class UpdateTransactionRequest(
     val categoryId: String,
     val date: String,
     val notes: String,
+    val smsMessage: String? = null,
     val type: String,
     val transactionCharges: Double? = null,
     val accountId: String? = null,
     val fromAccountId: String? = null,
     val toAccountId: String? = null,
+    val attachments: List<TransactionAttachment>? = null,
 )
 
 data class CreateAccountRequest(val name: String)

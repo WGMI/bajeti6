@@ -82,6 +82,9 @@ fun SmsImportScreen(
     viewModel: SmsViewModel = viewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val totalWaitingMessages = uiState.watchedSenders.sumOf {
+        uiState.waitingMessageCounts[it] ?: 0
+    }
     val context = LocalContext.current
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -174,7 +177,18 @@ fun SmsImportScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("SMS Import", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Column {
+                    Text("SMS Import", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text(
+                        when {
+                            !uiState.hasPermission -> "Connect SMS to find transactions"
+                            uiState.watchedSenders.isEmpty() -> "Choose senders to watch"
+                            else -> "$totalWaitingMessages message${if (totalWaitingMessages == 1) "" else "s"} waiting"
+                        },
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                    )
+                }
                 if (uiState.hasPermission) {
                     TextButton(
                         onClick = viewModel::showSenderPicker,
@@ -188,6 +202,13 @@ fun SmsImportScreen(
             }
         }
 
+        item {
+            Text(
+                "Messages from watched senders upload automatically so you can review and sync them from your laptop. Syncing saves the transactions.",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                fontSize = 12.sp, color = TextSecondary,
+            )
+        }
         when {
             !uiState.hasPermission -> item {
                 PermissionCard(
@@ -199,7 +220,7 @@ fun SmsImportScreen(
             uiState.watchedSenders.isEmpty() -> item {
                 EmptyState(
                     onAdd = viewModel::showSenderPicker,
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier.padding(16.dp),
                 )
             }
 
@@ -228,21 +249,12 @@ fun SmsImportScreen(
                             )
                         }
                     } else {
-                        Button(
-                            onClick = viewModel::importAllSenders,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .height(48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
-                        ) {
-                            Text(
-                                "Import All Senders",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                        ImportPreviewCard(
+                            senderCount = uiState.watchedSenders.size,
+                            waitingCount = totalWaitingMessages,
+                            onImport = viewModel::importAllSenders,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
                     }
                 }
                 item {
@@ -258,6 +270,7 @@ fun SmsImportScreen(
                     SenderCard(
                         sender = sender,
                         isSynced = (uiState.syncCursors[sender] ?: -1L) > -1L,
+                        waitingMessageCount = uiState.waitingMessageCounts[sender] ?: 0,
                         isImporting = sender in uiState.importingFor,
                         progressText = uiState.importProgress[sender],
                         onClick = { onSenderClick(sender) },
@@ -295,22 +308,34 @@ private fun PermissionCard(onGrant: () -> Unit, modifier: Modifier = Modifier) {
                 Icon(Icons.Default.Lock, contentDescription = null, tint = TealPrimary, modifier = Modifier.size(28.dp))
             }
             Spacer(Modifier.height(16.dp))
-            Text("SMS Permission Required", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Text("Connect SMS import", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Allow Bajeti to read SMS so it can detect transactions in your inbox.",
+                "Grant access once, then choose the exact senders Bajeti should watch. Financial messages are encrypted in transit and at rest.",
                 fontSize = 13.sp,
                 color = TextSecondary,
                 textAlign = TextAlign.Center,
+                lineHeight = 19.sp,
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SetupBullet("You stay in control of which senders are imported")
+                SetupBullet("Duplicates are ignored automatically")
+                SetupBullet("Non-transaction messages are skipped")
+            }
+            Spacer(Modifier.height(22.dp))
             Button(
                 onClick = onGrant,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
             ) {
-                Text("Grant Access", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Grant SMS Access", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -318,38 +343,129 @@ private fun PermissionCard(onGrant: () -> Unit, modifier: Modifier = Modifier) {
 
 @Composable
 private fun EmptyState(onAdd: () -> Unit, modifier: Modifier = Modifier) {
-    Column(
+    Card(
         modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
-        Spacer(Modifier.height(40.dp))
+        Column(
+            modifier = Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(80.dp)
+                    .background(TealSurface, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Sms, contentDescription = null, tint = TealPrimary, modifier = Modifier.size(36.dp))
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("Add your first SMS sender", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Choose senders like your bank or mobile money provider. Bajeti will only import from the senders you add.",
+                fontSize = 13.sp,
+                color = TextSecondary,
+                textAlign = TextAlign.Center,
+                lineHeight = 19.sp,
+            )
+            Spacer(Modifier.height(16.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SetupBullet("Select a sender")
+                SetupBullet("Connect it to an account")
+                SetupBullet("Preview how many messages are waiting")
+            }
+            Spacer(Modifier.height(24.dp))
+            Button(
+                onClick = onAdd,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Add SMS Sender", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportPreviewCard(
+    senderCount: Int,
+    waitingCount: Int,
+    onImport: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Ready to import", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "$senderCount sender${if (senderCount == 1) "" else "s"} selected · $waitingCount message${if (waitingCount == 1) "" else "s"} waiting",
+                fontSize = 12.sp,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                PreviewStat("New", waitingCount.toString(), Modifier.weight(1f))
+                PreviewStat("Duplicates", "Skipped", Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Bajeti will parse each message, create transactions it understands, and leave unclear messages out.",
+                fontSize = 12.sp,
+                color = TextSecondary,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onImport,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
+            ) {
+                Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Import All Senders", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .background(AppBackground, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(label, fontSize = 11.sp, color = TextSecondary)
+        Spacer(Modifier.height(2.dp))
+        Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+    }
+}
+
+@Composable
+private fun SetupBullet(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(80.dp)
-                .background(TealSurface, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Default.Sms, contentDescription = null, tint = TealPrimary, modifier = Modifier.size(36.dp))
-        }
-        Spacer(Modifier.height(16.dp))
-        Text("No senders added", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Add an SMS sender to start importing transactions automatically.",
-            fontSize = 13.sp,
-            color = TextSecondary,
-            textAlign = TextAlign.Center,
+                .size(7.dp)
+                .background(TealPrimary, CircleShape)
         )
-        Spacer(Modifier.height(24.dp))
-        Button(
-            onClick = onAdd,
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Add Sender", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        }
+        Spacer(Modifier.width(9.dp))
+        Text(text, fontSize = 12.sp, color = TextSecondary)
     }
 }
 
@@ -357,6 +473,7 @@ private fun EmptyState(onAdd: () -> Unit, modifier: Modifier = Modifier) {
 private fun SenderCard(
     sender: String,
     isSynced: Boolean,
+    waitingMessageCount: Int,
     isImporting: Boolean,
     progressText: String?,
     onClick: () -> Unit,
@@ -386,7 +503,8 @@ private fun SenderCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(sender, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                     Text(
-                        if (isSynced) "Previously synced" else "Never synced",
+                        "$waitingMessageCount message${if (waitingMessageCount == 1) "" else "s"} waiting"
+                            + if (isSynced) " · Previously synced" else " · Never synced",
                         fontSize = 11.sp,
                         color = TextSecondary,
                     )
@@ -794,4 +912,3 @@ private fun PickExistingAccountDialog(
         }
     }
 }
-

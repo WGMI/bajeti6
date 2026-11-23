@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -196,6 +197,7 @@ fun SenderDetailScreen(
             onAmountChange = viewModel::updateAmount,
             onDateChange = viewModel::updateDate,
             onNotesChange = viewModel::updateNotes,
+            onTypeChange = viewModel::updateTransactionType,
             onCategoryChange = viewModel::updateCategory,
             onChargesChange = viewModel::updateCharges,
             onFromAccountChange = viewModel::updateFromAccount,
@@ -376,6 +378,8 @@ private fun MessageCard(
     onPreview: () -> Unit,
     onIgnore: () -> Unit,
 ) {
+    var isSmsExpanded by remember(message.id) { mutableStateOf(false) }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -394,8 +398,11 @@ private fun MessageCard(
                 message.body,
                 fontSize = 13.sp,
                 color = TextPrimary,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = if (isSmsExpanded) Int.MAX_VALUE else 3,
+                overflow = if (isSmsExpanded) TextOverflow.Visible else TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { isSmsExpanded = !isSmsExpanded },
             )
             Spacer(Modifier.height(10.dp))
             if (isLoadingPreview) {
@@ -482,6 +489,7 @@ private fun PreviewEditorDialog(
     onAmountChange: (String) -> Unit,
     onDateChange: (String) -> Unit,
     onNotesChange: (String) -> Unit,
+    onTypeChange: (String) -> Unit,
     onCategoryChange: (String) -> Unit,
     onChargesChange: (String) -> Unit,
     onFromAccountChange: (String?, String?) -> Unit,
@@ -526,30 +534,20 @@ private fun PreviewEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    TransactionRuleButton(state.preview.type, state.editedCategoryId, state.preview.smsCounterparty, accountReference = state.accountReference, transferToAccountId = state.editedToAccountId, enabled = !isSaving)
                     Text("Review Transaction", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                color = when (state.preview.type) {
-                                    "income" -> IncomeGreen.copy(alpha = 0.12f)
-                                    "expense" -> ExpenseRed.copy(alpha = 0.12f)
-                                    "transfer" -> TealPrimary.copy(alpha = 0.12f)
-                                    else -> TextSecondary.copy(alpha = 0.12f)
-                                },
-                                shape = RoundedCornerShape(20.dp),
-                            )
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            state.preview.type.replaceFirstChar { it.uppercase() },
-                            fontSize = 11.sp,
-                            color = typeColor,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
                 }
 
                 Spacer(Modifier.height(16.dp))
+
+                TransactionTypeDropdown(
+                    selectedType = state.preview.type,
+                    selectedColor = typeColor,
+                    enabled = !isSaving,
+                    onSelect = onTypeChange,
+                )
+
+                Spacer(Modifier.height(10.dp))
 
                 OutlinedTextField(
                     value = state.editedAmount,
@@ -629,6 +627,21 @@ private fun PreviewEditorDialog(
                 Spacer(Modifier.height(10.dp))
 
                 OutlinedTextField(
+                    value = state.preview.smsMessage.orEmpty(),
+                    onValueChange = {},
+                    label = { Text("SMS message") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 80.dp),
+                    enabled = false,
+                    maxLines = Int.MAX_VALUE,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = fieldColors(),
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                OutlinedTextField(
                     value = state.editedNotes,
                     onValueChange = onNotesChange,
                     label = { Text("Notes") },
@@ -682,6 +695,69 @@ private fun PreviewEditorDialog(
                 ) {
                     Text("Cancel", fontSize = 14.sp, color = if (isSaving) TextSecondary else TextPrimary)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransactionTypeDropdown(
+    selectedType: String,
+    selectedColor: androidx.compose.ui.graphics.Color,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = typeLabel(selectedType)
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = selectedLabel,
+            onValueChange = {},
+            label = { Text("Transaction type") },
+            trailingIcon = {
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = if (enabled) TealPrimary else TextSecondary)
+            },
+            readOnly = true,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            colors = TextFieldDefaults.colors(
+                focusedIndicatorColor = selectedColor,
+                unfocusedIndicatorColor = DividerColor,
+                focusedContainerColor = SurfaceWhite,
+                unfocusedContainerColor = SurfaceWhite,
+                disabledContainerColor = SurfaceWhite,
+                disabledIndicatorColor = DividerColor,
+                disabledTextColor = TextPrimary,
+                disabledLabelColor = TextSecondary,
+                disabledTrailingIconColor = TextSecondary,
+                cursorColor = TealPrimary,
+            ),
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .then(if (enabled) Modifier.clickableNoRipple { expanded = true } else Modifier),
+        )
+        DropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            listOf("income", "expense", "transfer").forEach { type ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            typeLabel(type),
+                            fontSize = 14.sp,
+                            fontWeight = if (type == selectedType) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    },
+                    onClick = {
+                        onSelect(type)
+                        expanded = false
+                    },
+                )
             }
         }
     }
@@ -746,7 +822,19 @@ private fun CategoryDropdown(
     enabled: Boolean,
     onSelect: (String) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var showPicker by remember { mutableStateOf(false) }
+
+    if (showPicker) {
+        SearchableCategoryDialog(
+            categories = categories,
+            onSelect = { category ->
+                onSelect(category.id)
+                showPicker = false
+            },
+            onDismiss = { showPicker = false },
+        )
+    }
+
     Box(modifier = Modifier.fillMaxWidth()) {
         OutlinedTextField(
             value = selectedName,
@@ -777,24 +865,122 @@ private fun CategoryDropdown(
             modifier = Modifier
                 .matchParentSize()
                 .then(if (enabled) Modifier.background(androidx.compose.ui.graphics.Color.Transparent) else Modifier)
-                .let { if (enabled) it.then(Modifier.clickableNoRipple { expanded = true }) else it }
+                .let { if (enabled) it.then(Modifier.clickableNoRipple { showPicker = true }) else it }
         )
-        DropdownMenu(
-            expanded = expanded && enabled,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.fillMaxWidth(),
+    }
+}
+
+@Composable
+private fun SearchableCategoryDialog(
+    categories: List<SmsCategory>,
+    onSelect: (SmsCategory) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filteredCategories = remember(query, categories) {
+        if (query.isBlank()) {
+            categories
+        } else {
+            categories.filter { it.name.contains(query, ignoreCase = true) }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
         ) {
-            categories.forEach { cat ->
-                DropdownMenuItem(
-                    text = { Text(cat.name, fontSize = 14.sp) },
-                    onClick = {
-                        onSelect(cat.id)
-                        expanded = false
+            Column(modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Choose Category",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    placeholder = { Text("Search categories…", fontSize = 13.sp, color = TextSecondary) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
                     },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = fieldColors(),
                 )
+
+                Spacer(Modifier.height(8.dp))
+
+                when {
+                    categories.isEmpty() -> Text(
+                        "No categories found",
+                        fontSize = 13.sp,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                    filteredCategories.isEmpty() -> Text(
+                        "No matches for \"$query\"",
+                        fontSize = 13.sp,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                    else -> LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                        items(filteredCategories, key = { it.id }) { category ->
+                            HorizontalDivider(color = DividerColor)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(category) }
+                                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    category.name,
+                                    fontSize = 14.sp,
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = DividerColor)
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text("Cancel", color = TealPrimary)
+                }
             }
         }
     }
+}
+
+private fun typeLabel(type: String): String = when (type) {
+    "income" -> "Income"
+    "expense" -> "Expense"
+    "transfer" -> "Transfer"
+    else -> type.replaceFirstChar { it.uppercase() }
 }
 
 @Composable

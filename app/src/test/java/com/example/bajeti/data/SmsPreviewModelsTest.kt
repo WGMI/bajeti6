@@ -13,6 +13,7 @@ class SmsPreviewModelsTest {
         categoryId = "transfer-category",
         date = "2026-06-20",
         notes = "Transfer",
+        smsMessage = "Transfer",
         type = "transfer",
     )
 

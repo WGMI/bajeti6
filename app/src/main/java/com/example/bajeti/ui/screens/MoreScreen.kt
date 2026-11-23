@@ -19,7 +19,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sell
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -53,6 +56,10 @@ import com.example.bajeti.ui.theme.TextTertiary
 fun MoreScreen(
     onNavigateToSettings: () -> Unit,
     onNavigateToAccounts: () -> Unit,
+    onNavigateToBudgets: () -> Unit,
+    onNavigateToRules: () -> Unit,
+    onNavigateToGroups: () -> Unit,
+    onNavigateToAssistant: () -> Unit,
     viewModel: MoreViewModel = viewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -106,6 +113,20 @@ fun MoreScreen(
         ) {
             Column {
                 MoreMenuRow(
+                    icon = Icons.Filled.QuestionAnswer,
+                    title = "Ask Bajeti",
+                    subtitle = "AI answers for your transactions",
+                    onClick = onNavigateToAssistant,
+                )
+                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(horizontal = 16.dp))
+                MoreMenuRow(
+                    icon = Icons.Filled.Group,
+                    title = "Groups",
+                    subtitle = "Shared budgets and invites",
+                    onClick = onNavigateToGroups,
+                )
+                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(horizontal = 16.dp))
+                MoreMenuRow(
                     icon = Icons.Filled.Settings,
                     title = "Settings",
                     subtitle = "Currency, widget, permissions",
@@ -117,6 +138,20 @@ fun MoreScreen(
                     title = "Accounts",
                     subtitle = "${uiState.accounts.size} accounts",
                     onClick = onNavigateToAccounts,
+                )
+                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(horizontal = 16.dp))
+                MoreMenuRow(
+                    icon = Icons.Filled.AccountBalance,
+                    title = "Budgets",
+                    subtitle = "Overall and category limits",
+                    onClick = onNavigateToBudgets,
+                )
+                HorizontalDivider(color = DividerColor, modifier = Modifier.padding(horizontal = 16.dp))
+                MoreMenuRow(
+                    icon = Icons.Filled.Sell,
+                    title = "Rules",
+                    subtitle = "${uiState.rulesCount} SMS category rules",
+                    onClick = onNavigateToRules,
                 )
             }
         }

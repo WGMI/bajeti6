@@ -78,6 +78,7 @@ class BajetiGlanceWidget : GlanceAppWidget() {
 
     companion object {
         // Data keys
+        val PENDING_SMS_KEY = stringPreferencesKey("w_pending_sms")
         val BALANCE_KEY = floatPreferencesKey("w_balance")
         val INCOME_KEY = floatPreferencesKey("w_income")
         val EXPENSES_KEY = floatPreferencesKey("w_expenses")
@@ -119,7 +120,11 @@ class BajetiGlanceWidget : GlanceAppWidget() {
             val showSms = prefs[SHOW_SMS_KEY] ?: true
             val textSize = prefs[TEXT_SIZE_KEY] ?: "medium"
 
+            val pendingSms = runCatching {
+                Gson().fromJson(prefs[PENDING_SMS_KEY], com.example.bajeti.data.PendingSmsSummary::class.java)
+            }.getOrNull()
             WidgetRoot(
+                pendingSms = pendingSms,
                 isLoading = isLoading,
                 errorType = errorType,
                 balance = balance,
@@ -211,6 +216,7 @@ private fun wTextSizes(size: String) = when (size) {
 
 @Composable
 private fun WidgetRoot(
+    pendingSms: com.example.bajeti.data.PendingSmsSummary?,
     isLoading: Boolean,
     errorType: String?,
     balance: Double,
@@ -245,7 +251,7 @@ private fun WidgetRoot(
             isLoading -> LoadingContent()
             else -> {
                 if (showBalance) {
-                    BalanceSection(balance, income, expenses, currency, errorType, showBreakdown, ts)
+                    BalanceSection(balance, income, expenses, currency, errorType, showBreakdown, ts, pendingSms)
                 }
                 if (showSms && !isCompact) {
                     SmsSection(smsCounts, importingSenders, ts)
@@ -365,6 +371,7 @@ private fun BalanceSection(
     errorType: String?,
     showBreakdown: Boolean,
     ts: WTextSizes,
+    pendingSms: com.example.bajeti.data.PendingSmsSummary?,
 ) {
     Column(
         modifier = GlanceModifier
@@ -380,6 +387,10 @@ private fun BalanceSection(
                 fontSize = ts.balance.sp,
                 fontWeight = FontWeight.Bold,
             ),
+        )
+        if (errorType == null && com.example.bajeti.data.ApiClient.selectedGroupId() == null) Text(
+            if (pendingSms != null) "Preview: ${fmtCurrency(pendingSms.savedBalance + pendingSms.balance, currency)}\n${pendingSms.count} unsynced" else "SMS preview unavailable",
+            style = TextStyle(color = cp(C_TextSec), fontSize = 10.sp),
         )
         when (errorType) {
             "auth" -> {

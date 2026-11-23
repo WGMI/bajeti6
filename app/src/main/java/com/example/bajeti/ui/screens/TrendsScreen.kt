@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
@@ -36,6 +35,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -43,6 +43,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.bajeti.data.Transaction
+import com.example.bajeti.data.TrendEntry
 import com.example.bajeti.data.displayCategoryName
 import com.example.bajeti.data.expenseTotal
 import com.example.bajeti.ui.theme.AppBackground
@@ -82,14 +84,44 @@ import java.util.Locale
 
 private const val TAG = "TransactionsScreen"
 
+private enum class TransactionsScreenTab {
+    Transactions,
+    Monthly,
+}
+
 private fun formatDateLabel(dateStr: String): String = try {
     SimpleDateFormat("MMM d, yyyy", Locale.US).format(
         SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(dateStr)!!
     )
 } catch (_: Exception) { dateStr }
 
+private fun formatMonthLabel(monthKey: String): String = try {
+    SimpleDateFormat("MMMM yyyy", Locale.US).format(
+        SimpleDateFormat("yyyy-MM", Locale.US).parse(monthKey)!!
+    )
+} catch (_: Exception) { monthKey }
+
+private fun monthDateRange(monthKey: String): Pair<String, String> {
+    val parts = monthKey.split("-")
+    val year = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+    val month = parts.getOrNull(1)?.toIntOrNull() ?: (Calendar.getInstance().get(Calendar.MONTH) + 1)
+    val calendar = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month - 1)
+        set(Calendar.DAY_OF_MONTH, 1)
+    }
+    val from = "%04d-%02d-01".format(year, month)
+    val until = "%04d-%02d-%02d".format(year, month, calendar.getActualMaximum(Calendar.DAY_OF_MONTH))
+    return from to until
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TrendsScreen(viewModel: TransactionsViewModel = viewModel()) {
+fun TrendsScreen(
+    onNavigateToMore: () -> Unit = {},
+    onNavigateToGroups: () -> Unit = {},
+    viewModel: TransactionsViewModel = viewModel(),
+) {
     val uiState by viewModel.uiState.collectAsState()
     val listState = rememberLazyListState()
 
@@ -102,6 +134,7 @@ fun TrendsScreen(viewModel: TransactionsViewModel = viewModel()) {
     var txSaveError by remember { mutableStateOf<String?>(null) }
     var searchText by remember { mutableStateOf("") }
     var filtersExpanded by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf(TransactionsScreenTab.Transactions) }
 
     val activeFilterCount = listOf(
         uiState.typeFilter != null,
@@ -135,10 +168,10 @@ fun TrendsScreen(viewModel: TransactionsViewModel = viewModel()) {
     editingTx?.let { tx ->
         TransactionFormDialog(
             existing = tx,
-            onEdit = { req ->
+            onEdit = { req, attachments ->
                 isSavingTx = true
                 txSaveError = null
-                viewModel.updateTransaction(tx.id, req) { success ->
+                viewModel.updateTransaction(tx.id, req, attachments) { success ->
                     isSavingTx = false
                     if (success) editingTx = null else txSaveError = "Failed to update transaction"
                 }
@@ -151,10 +184,10 @@ fun TrendsScreen(viewModel: TransactionsViewModel = viewModel()) {
 
     if (showAddDialog) {
         TransactionFormDialog(
-            onCreate = { req ->
+            onCreate = { req, attachments ->
                 isSavingTx = true
                 txSaveError = null
-                viewModel.createTransaction(req) { success, error ->
+                viewModel.createTransaction(req, attachments) { success, error ->
                     isSavingTx = false
                     if (success) showAddDialog = false else txSaveError = error ?: "Failed to create transaction"
                 }
@@ -175,17 +208,27 @@ fun TrendsScreen(viewModel: TransactionsViewModel = viewModel()) {
         }
     }
 
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, selectedTab) {
         snapshotFlow { shouldLoadMore }
             .collect { nearBottom ->
                 Log.d(TAG, "snapshotFlow nearBottom=$nearBottom hasMore=${uiState.hasMore} isLoadingMore=${uiState.isLoadingMore}")
-                if (nearBottom && uiState.hasMore && !uiState.isLoadingMore) {
+                if (
+                    selectedTab == TransactionsScreenTab.Transactions &&
+                    nearBottom &&
+                    uiState.hasMore &&
+                    !uiState.isLoadingMore
+                ) {
                     Log.d(TAG, "Triggering loadMore()")
                     viewModel.loadMore()
                 }
             }
     }
 
+    PullToRefreshBox(
+        isRefreshing = uiState.isLoading,
+        onRefresh = viewModel::retry,
+        modifier = Modifier.fillMaxSize(),
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
@@ -195,149 +238,161 @@ fun TrendsScreen(viewModel: TransactionsViewModel = viewModel()) {
     ) {
         // Top bar
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SurfaceWhite)
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Bajeti", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(TealPrimary, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Filled.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                }
-            }
+            GroupScopeTopBar(
+                onNavigateToMore = onNavigateToMore,
+                onNavigateToGroups = onNavigateToGroups,
+                onRefresh = viewModel::retry,
+                onScopeChanged = viewModel::retry,
+            )
         }
 
         // Screen title
         item {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(SurfaceWhite)
                     .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
             ) {
                 Text("Transactions", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Spacer(Modifier.height(14.dp))
+                TransactionsTabSelector(
+                    selectedTab = selectedTab,
+                    onTabSelected = { selectedTab = it },
+                )
             }
         }
 
-        // Collapsible filter section
-        item {
-            FilterSection(
-                uiState = uiState,
-                searchText = searchText,
-                filtersExpanded = filtersExpanded,
-                activeFilterCount = activeFilterCount,
-                onExpandToggle = { filtersExpanded = !filtersExpanded },
-                onSearchChange = { v -> searchText = v; viewModel.setSearch(v) },
-                onTypeFilter = viewModel::setTypeFilter,
-                onDateFrom = viewModel::setDateFrom,
-                onDateTo = viewModel::setDateTo,
-                onClear = {
-                    searchText = ""
-                    viewModel.clearFilters()
-                },
-            )
-        }
-
-        // Full-screen loading
-        if (uiState.isLoading) {
+        if (selectedTab == TransactionsScreenTab.Transactions) {
+            // Collapsible filter section
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(300.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(color = TealPrimary)
-                }
+                FilterSection(
+                    uiState = uiState,
+                    searchText = searchText,
+                    filtersExpanded = filtersExpanded,
+                    activeFilterCount = activeFilterCount,
+                    onExpandToggle = { filtersExpanded = !filtersExpanded },
+                    onSearchChange = { v -> searchText = v; viewModel.setSearch(v) },
+                    onTypeFilter = viewModel::setTypeFilter,
+                    onDateFrom = viewModel::setDateFrom,
+                    onDateTo = viewModel::setDateTo,
+                    onClear = {
+                        searchText = ""
+                        viewModel.clearFilters()
+                    },
+                )
             }
-        } else if (uiState.error != null) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Text(uiState.error!!, color = TextSecondary, textAlign = TextAlign.Center, fontSize = 14.sp)
-                    Button(
-                        onClick = viewModel::retry,
-                        colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
+
+            // Full-screen loading
+            if (uiState.isLoading) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(300.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Retry")
+                        CircularProgressIndicator(color = TealPrimary)
                     }
                 }
+            } else if (uiState.error != null) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(uiState.error!!, color = TextSecondary, textAlign = TextAlign.Center, fontSize = 14.sp)
+                        Button(
+                            onClick = viewModel::retry,
+                            colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Retry")
+                        }
+                    }
+                }
+            } else if (uiState.transactions.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(300.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("No transactions found", fontSize = 14.sp, color = TextSecondary)
+                    }
+                }
+            } else {
+                // Card top cap
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .background(SurfaceWhite, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)),
+                    )
+                }
+
+                // Individual transaction rows
+                itemsIndexed(uiState.transactions) { index, tx ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .background(SurfaceWhite),
+                    ) {
+                        if (index > 0) {
+                            HorizontalDivider(color = DividerColor, modifier = Modifier.padding(horizontal = 16.dp))
+                        }
+                        TxRow(tx = tx, currency = uiState.currency, onClick = { selectedTx = tx })
+                    }
+                }
+
+                // Card bottom cap
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .background(SurfaceWhite, RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp))
+                            .height(8.dp),
+                    )
+                }
             }
-        } else if (uiState.transactions.isEmpty()) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(300.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("No transactions found", fontSize = 14.sp, color = TextSecondary)
+
+            // Load-more spinner
+            if (uiState.isLoadingMore) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = TealPrimary, modifier = Modifier.size(24.dp))
+                    }
                 }
             }
         } else {
-            // Card top cap
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .background(SurfaceWhite, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)),
+                MonthlyView(
+                    months = uiState.monthlyTrend,
+                    currency = uiState.currency,
+                    isLoading = uiState.isLoading,
+                    error = uiState.error,
+                    onRetry = viewModel::retry,
+                    onMonthClick = { month ->
+                        val (from, to) = monthDateRange(month.month)
+                        searchText = ""
+                        filtersExpanded = true
+                        viewModel.setMonthRange(from, to)
+                        selectedTab = TransactionsScreenTab.Transactions
+                    },
                 )
-            }
-
-            // Individual transaction rows
-            itemsIndexed(uiState.transactions) { index, tx ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .background(SurfaceWhite),
-                ) {
-                    if (index > 0) {
-                        HorizontalDivider(color = DividerColor, modifier = Modifier.padding(horizontal = 16.dp))
-                    }
-                    TxRow(tx = tx, currency = uiState.currency, onClick = { selectedTx = tx })
-                }
-            }
-
-            // Card bottom cap
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .background(SurfaceWhite, RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp))
-                        .height(8.dp),
-                )
-            }
-        }
-
-        // Load-more spinner
-        if (uiState.isLoadingMore) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(color = TealPrimary, modifier = Modifier.size(24.dp))
-                }
             }
         }
 
@@ -356,6 +411,188 @@ fun TrendsScreen(viewModel: TransactionsViewModel = viewModel()) {
         Icon(Icons.Filled.Add, contentDescription = "Add transaction")
     }
     } // end Box
+    }
+}
+
+@Composable
+private fun TransactionsTabSelector(
+    selectedTab: TransactionsScreenTab,
+    onTabSelected: (TransactionsScreenTab) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(AppBackground, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        TransactionsScreenTab.entries.forEach { tab ->
+            val selected = selectedTab == tab
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(
+                        if (selected) SurfaceWhite else Color.Transparent,
+                        RoundedCornerShape(9.dp),
+                    )
+                    .clickable { onTabSelected(tab) }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    when (tab) {
+                        TransactionsScreenTab.Transactions -> "Transactions"
+                        TransactionsScreenTab.Monthly -> "Monthly"
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) TealPrimary else TextSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthlyView(
+    months: List<TrendEntry>,
+    currency: String,
+    isLoading: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
+    onMonthClick: (TrendEntry) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("Monthly view", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                Spacer(Modifier.height(4.dp))
+                Text("Income, expenses, and net balance by month.", fontSize = 12.sp, color = TextSecondary)
+            }
+        }
+
+        if (isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = TealPrimary)
+            }
+        } else if (error != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(error, color = TextSecondary, textAlign = TextAlign.Center, fontSize = 14.sp)
+                Button(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Retry")
+                }
+            }
+        } else if (months.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("No monthly data yet", fontSize = 14.sp, color = TextSecondary)
+            }
+        } else {
+            months.sortedByDescending { it.month }.forEach { month ->
+                MonthlyRow(month = month, currency = currency, onClick = { onMonthClick(month) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthlyRow(month: TrendEntry, currency: String, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(formatMonthLabel(month.month), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                Text(
+                    formatCurrency(month.balance, currency),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (month.balance >= 0) IncomeGreen else ExpenseRed,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MonthlyAmountBlock(
+                    label = "Income",
+                    value = formatCurrency(month.income, currency),
+                    color = IncomeGreen,
+                    modifier = Modifier.weight(1f),
+                )
+                MonthlyAmountBlock(
+                    label = "Expenses",
+                    value = formatCurrency(month.expenses, currency),
+                    color = ExpenseRed,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthlyAmountBlock(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .background(AppBackground, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(label, fontSize = 11.sp, color = TextSecondary)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            value,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable

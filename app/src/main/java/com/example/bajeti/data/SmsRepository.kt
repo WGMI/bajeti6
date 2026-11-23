@@ -2,6 +2,7 @@ package com.example.bajeti.data
 
 import android.content.Context
 import android.provider.Telephony
+import com.example.bajeti.monitoring.Monitoring
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
@@ -35,7 +36,7 @@ class SmsRepository(
     suspend fun loadNewMessages(sender: String): List<DeviceSmsMessage> {
         val afterId = prefs.getCursor(sender)
         val startAt = prefs.getStartDate(sender)
-        val dismissed = prefs.getDismissedIds(sender)
+        val dismissed = prefs.getDismissedIds(sender) + SmsInboxSync(context).handledIds(sender)
         val messages = loadMessages(sender, afterId, startAt)
         return if (dismissed.isEmpty()) messages else messages.filter { it.id !in dismissed }
     }
@@ -106,6 +107,9 @@ class SmsRepository(
         return seen.toList()
     }
 
+    fun loadMessagesForUpload(sender: String, afterId: Long, startAtMillis: Long): List<DeviceSmsMessage> =
+        loadMessages(sender, afterId, startAtMillis)
+
     private fun loadMessages(sender: String, afterId: Long, startAtMillis: Long): List<DeviceSmsMessage> {
         val projection = arrayOf(Telephony.Sms._ID, Telephony.Sms.BODY, Telephony.Sms.DATE)
 
@@ -152,9 +156,8 @@ class SmsRepository(
         token: String,
         onProgress: suspend (batchDone: Int, batchTotal: Int) -> Unit,
     ): SmsImportResult = lockFor(sender).withLock {
-        val afterId = prefs.getCursor(sender)
-        val startAt = prefs.getStartDate(sender)
-        val messages = loadMessages(sender, afterId, startAt)
+        runCatching { SmsInboxSync(context).uploadAndReconcile(token) }
+        val messages = loadNewMessages(sender)
 
         if (messages.isEmpty()) return SmsImportResult(found = 0)
 
@@ -170,7 +173,7 @@ class SmsRepository(
                 val response = api.importBulk(
                     authorization = "Bearer $token",
                     request = SmsBulkRequest(
-                        messages = batch.map { it.body },
+                        messages = batch.map { SmsBulkMessage(it.body, it.timestampMillis) },
                         accountId = accountId,
                         timestamp = batch.last().timestampMillis,
                     ),
@@ -180,11 +183,23 @@ class SmsRepository(
                 totalIgnored += response.summary.ignored
                 totalFailed += response.summary.failed
 
-                // Advance cursor to highest ID in this batch — safe to do per batch
+                // A failed item must stay retryable; idempotency protects successful items on retry.
+                if (response.summary.failed > 0) error("Some messages failed to sync. Retry to finish.")
                 prefs.saveCursor(sender, batch.maxOf { it.id })
                 onProgress(index + 1, batches.size)
             }
         } catch (e: Exception) {
+            Monitoring.captureException(
+                e,
+                "sms_import",
+                mapOf(
+                    "batchCount" to batches.size,
+                    "created" to totalCreated,
+                    "duplicates" to totalDuplicates,
+                    "ignored" to totalIgnored,
+                    "failed" to totalFailed,
+                ),
+            )
             return SmsImportResult(
                 found = messages.size,
                 batchCount = batches.size,

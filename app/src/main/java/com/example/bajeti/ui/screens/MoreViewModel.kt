@@ -30,6 +30,7 @@ data class MoreUiState(
     val accountsLoading: Boolean = true,
     val isSavingAccount: Boolean = false,
     val accountError: String? = null,
+    val rulesCount: Int = 0,
 )
 
 class MoreViewModel(application: Application) : AndroidViewModel(application) {
@@ -40,6 +41,7 @@ class MoreViewModel(application: Application) : AndroidViewModel(application) {
     init {
         loadCategories()
         loadAccounts()
+        loadRulesCount()
     }
 
     fun loadCategories() {
@@ -67,6 +69,17 @@ class MoreViewModel(application: Application) : AndroidViewModel(application) {
                     accountsLoading = false,
                     accountError = e.apiErrorMessage("Failed to load accounts"),
                 )
+            }
+        }
+    }
+
+    private fun loadRulesCount() {
+        viewModelScope.launch {
+            try {
+                val token = getJwtToken() ?: return@launch
+                val rules = ApiClient.summaryApi.getCounterpartyRules("Bearer $token").rules
+                _uiState.value = _uiState.value.copy(rulesCount = rules.size)
+            } catch (_: Exception) {
             }
         }
     }

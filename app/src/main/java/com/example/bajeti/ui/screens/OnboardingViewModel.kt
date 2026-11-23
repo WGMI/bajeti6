@@ -8,6 +8,7 @@ import com.clerk.api.Clerk
 import com.clerk.api.network.serialization.ClerkResult
 import com.example.bajeti.data.ApiClient
 import com.example.bajeti.data.SettingsOptionsResponse
+import com.example.bajeti.data.UpdateSharedSettingsRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,10 +19,11 @@ data class OnboardingUiState(
         currency = listOf("USD", "EUR", "GBP", "TZS", "KES", "NGN", "ZAR", "INR"),
         dateFormat = listOf("short", "medium", "long"),
         firstDayOfWeek = listOf("sunday", "monday"),
-        theme = listOf("system", "light", "dark"),
+        smsTransactionDateSource = listOf("message", "received_at"),
     ),
     val selectedCurrency: String = "USD",
-    val selectedTheme: String = "system",
+    val isSaving: Boolean = false,
+    val error: String? = null,
 )
 
 class OnboardingViewModel(application: Application) : AndroidViewModel(application) {
@@ -39,17 +41,32 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.value = _uiState.value.copy(selectedCurrency = currency)
     }
 
-    fun selectTheme(theme: String) {
-        _uiState.value = _uiState.value.copy(selectedTheme = theme)
-    }
-
-    fun completeOnboarding() {
+    fun completeOnboarding(openSmsImport: Boolean, onDone: (Boolean) -> Unit) {
         val state = _uiState.value
-        prefs.edit()
-            .putString("currency", state.selectedCurrency)
-            .putString("theme", state.selectedTheme)
-            .putBoolean("onboarding_done", true)
-            .apply()
+        viewModelScope.launch {
+            _uiState.value = state.copy(isSaving = true, error = null)
+            try {
+                val token = getJwtToken() ?: error("Not authenticated")
+                val settings = ApiClient.summaryApi.updateSettings(
+                    "Bearer $token",
+                    UpdateSharedSettingsRequest(currency = state.selectedCurrency),
+                )
+                prefs.edit()
+                    .putString("currency", settings.currency)
+                    .putString("date_format", settings.dateFormat)
+                    .putString("first_day_of_week", settings.firstDayOfWeek)
+                    .putString("sms_transaction_date_source", settings.smsTransactionDateSource)
+                    .putBoolean("onboarding_done", true)
+                    .apply()
+                _uiState.value = _uiState.value.copy(isSaving = false)
+                onDone(openSmsImport)
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isSaving = false,
+                    error = e.message ?: "Could not save settings",
+                )
+            }
+        }
     }
 
     private fun fetchOptions() {
@@ -57,11 +74,17 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
             try {
                 val token = getJwtToken() ?: return@launch
                 val response = ApiClient.summaryApi.getSettingsOptions("Bearer $token")
+                val settings = ApiClient.summaryApi.getSettings("Bearer $token")
                 _uiState.value = _uiState.value.copy(
                     options = response.copy(
                         currency = response.currency.ifEmpty { listOf("USD") },
-                        theme = response.theme.ifEmpty { listOf("system", "light", "dark") },
-                    )
+                        dateFormat = response.dateFormat.ifEmpty { listOf("medium") },
+                        firstDayOfWeek = response.firstDayOfWeek.ifEmpty { listOf("monday") },
+                        smsTransactionDateSource = response.smsTransactionDateSource.ifEmpty {
+                            listOf("message", "received_at")
+                        },
+                    ),
+                    selectedCurrency = settings.currency,
                 )
             } catch (_: Exception) {
                 // keep fallback defaults on failure

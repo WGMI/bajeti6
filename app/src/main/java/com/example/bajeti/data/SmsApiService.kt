@@ -6,9 +6,22 @@ import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.PATCH
 import retrofit2.http.POST
+import retrofit2.http.Query
 import retrofit2.http.Path
 
 interface SmsApiService {
+    @POST("api/sms/inbox")
+    suspend fun uploadInbox(@Header("Authorization") authorization: String, @Body request: InboxUploadRequest): InboxUploadResponse
+
+    @GET("api/sms/inbox/state")
+    suspend fun inboxState(@Header("Authorization") authorization: String): InboxStateResponse
+
+    @GET("api/sms/inbox")
+    suspend fun pendingSummary(@Header("Authorization") authorization: String, @Query("month") month: String, @Query("summary") summary: Int = 1): InboxSummaryResponse
+
+    @POST("api/sms/inbox/action")
+    suspend fun inboxAction(@Header("Authorization") authorization: String, @Body request: InboxActionRequest): InboxActionResponse
+
     @POST("api/sms/bulk")
     suspend fun importBulk(
         @Header("Authorization") authorization: String,
