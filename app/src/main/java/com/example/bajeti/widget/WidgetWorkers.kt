@@ -81,11 +81,12 @@ internal suspend fun refreshWidgetData(context: Context): Boolean {
     if (authToken is WidgetAuthToken.Available) {
         try {
             val month = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+            // Uploading is SmsInboxWorker's job; it queues this refresh when something changed.
             pendingSms = if (ApiClient.selectedGroupId() == null) try {
-                com.example.bajeti.data.SmsInboxSync(context).uploadAndReconcile(authToken.value)
                 ApiClient.smsApi.pendingSummary("Bearer ${authToken.value}", month).summary
             } catch (_: Exception) { null } else null
-            val summary = ApiClient.summaryApi.getSummary("Bearer ${authToken.value}", month)
+            // The widget shows only this month, so skip the multi-month trend.
+            val summary = ApiClient.summaryApi.getSummary("Bearer ${authToken.value}", month, trendMonths = 1)
             balance = summary.currentMonth.balance
             income = summary.currentMonth.income
             expenses = summary.currentMonth.expenses

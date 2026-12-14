@@ -35,7 +35,7 @@ data class InboxUploadRequest(val deviceId: String, val messages: List<InboxUplo
 data class InboxReceipt(val localId: Long, val id: String, val status: String)
 data class InboxUploadResponse(val receipts: List<InboxReceipt> = emptyList())
 data class InboxMessageState(val id: String, val status: String)
-data class InboxStateResponse(val messages: List<InboxMessageState> = emptyList())
+data class InboxStateResponse(val messages: List<InboxMessageState> = emptyList(), val cursor: String? = null)
 data class PendingSmsSummary(
     val savedBalance: Double = 0.0,
     val income: Double = 0.0,
@@ -66,14 +66,25 @@ class SmsInboxSync(private val context: Context) {
         return local.getStringSet("handled_${userId}_$sender", emptySet()).orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
     }
 
-    suspend fun uploadAndReconcile(token: String) = withContext(Dispatchers.IO) {
+    private fun serverStates(userId: String): MutableMap<String, String> {
+        val type = object : TypeToken<Map<String, String>>() {}.type
+        return gson.fromJson<Map<String, String>>(local.getString("states_$userId", "{}"), type)?.toMutableMap() ?: mutableMapOf()
+    }
+
+    /**
+     * Uploads new messages from watched senders and mirrors the server's inbox statuses.
+     * Returns true when anything changed, so callers can skip refreshing the widget otherwise.
+     * A run with nothing new makes no network calls, apart from an hourly heartbeat and reconcile.
+     */
+    suspend fun uploadAndReconcile(token: String): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return@withLock
-            val userId = Clerk.userFlow.first()?.id ?: return@withLock
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return@withLock false
+            val userId = Clerk.userFlow.first()?.id ?: return@withLock false
             val prefs = SmsPreferences(context.smsDataStore)
             val repo = SmsRepository(context, prefs, ApiClient.smsApi)
             val senders = prefs.watchedSendersFlow.first()
             val deviceId = local.getString("device_id", null) ?: UUID.randomUUID().toString().also { local.edit().putString("device_id", it).commit() }
+            val now = System.currentTimeMillis()
             var uploaded = false
             for (sender in senders) {
                 val cursorKey = "upload_${userId}_$sender"
@@ -96,20 +107,53 @@ class SmsInboxSync(private val context: Context) {
                     uploaded = true
                 }
             }
-            // Heartbeat also reports that an idle phone is still connected.
-            if (!uploaded) ApiClient.smsApi.uploadInbox("Bearer $token", InboxUploadRequest(deviceId, emptyList()))
-            val states = ApiClient.smsApi.inboxState("Bearer $token").messages.associate { it.id to it.status }
+            val heartbeatKey = "heartbeat_$userId"
+            if (uploaded) {
+                local.edit().putLong(heartbeatKey, now).commit()
+            } else if (now - local.getLong(heartbeatKey, 0L) >= HEARTBEAT_INTERVAL_MS) {
+                // Hourly heartbeat reports that an idle phone is still connected.
+                ApiClient.smsApi.uploadInbox("Bearer $token", InboxUploadRequest(deviceId, emptyList()))
+                local.edit().putLong(heartbeatKey, now).commit()
+            }
+
+            val states = serverStates(userId)
+            val needsDismissal = senders.any { sender ->
+                val dismissed = prefs.getDismissedIds(sender)
+                mappings(userId, sender).any { (id, inboxId) -> id.toLongOrNull() in dismissed && states[inboxId] != "dismissed" && states[inboxId] != "synced" }
+            }
+            val reconciledKey = "reconciled_$userId"
+            val stateCursorKey = "state_cursor_$userId"
+            if (!uploaded && !needsDismissal && states.isNotEmpty() && now - local.getLong(reconciledKey, 0L) < RECONCILE_INTERVAL_MS) {
+                return@withLock false
+            }
+            // Only rows changed since the last reconcile; older servers ignore `since` and send everything.
+            val response = ApiClient.smsApi.inboxState("Bearer $token", local.getString(stateCursorKey, null))
+            var changed = uploaded || response.messages.any { states[it.id] != it.status }
+            for (state in response.messages) states[state.id] = state.status
             for (sender in senders) {
-                val handled = mappings(userId, sender).filterValues { states[it] in setOf("synced", "dismissed") }.keys
-                local.edit().putStringSet("handled_${userId}_$sender", handled).commit()
                 // Propagate local dismissals (including successful individual saves) to the inbox.
                 val dismissed = prefs.getDismissedIds(sender)
                 val pendingDismissals = mappings(userId, sender).filter { (id, inboxId) -> id.toLongOrNull() in dismissed && states[inboxId] == "pending" }.values.toList()
-                for (batch in pendingDismissals.chunked(100)) ApiClient.smsApi.inboxAction("Bearer $token", InboxActionRequest(batch, "dismiss"))
+                for (batch in pendingDismissals.chunked(100)) {
+                    val results = ApiClient.smsApi.inboxAction("Bearer $token", InboxActionRequest(batch, "dismiss")).results
+                    for (result in results) if (result.status == "dismissed") states[result.id] = "dismissed"
+                    changed = true
+                }
+                val handled = mappings(userId, sender).filterValues { states[it] in setOf("synced", "dismissed") }.keys
+                local.edit().putStringSet("handled_${userId}_$sender", handled).commit()
             }
+            local.edit()
+                .putString("states_$userId", gson.toJson(states))
+                .putString(stateCursorKey, response.cursor ?: local.getString(stateCursorKey, null))
+                .putLong(reconciledKey, now)
+                .commit()
+            changed
         }
     }
 }
+
+private val HEARTBEAT_INTERVAL_MS = TimeUnit.HOURS.toMillis(1)
+private val RECONCILE_INTERVAL_MS = TimeUnit.HOURS.toMillis(1)
 
 class SmsInboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
@@ -121,8 +165,9 @@ class SmsInboxWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     else -> null
                 }
             } ?: return if (Clerk.userFlow.first() == null) Result.success() else Result.retry()
-            SmsInboxSync(applicationContext).uploadAndReconcile(token)
-            com.example.bajeti.widget.enqueueWidgetRefresh(applicationContext)
+            if (SmsInboxSync(applicationContext).uploadAndReconcile(token)) {
+                com.example.bajeti.widget.enqueueWidgetRefresh(applicationContext)
+            }
             Result.success()
         } catch (_: Exception) { Result.retry() }
     }
@@ -134,7 +179,8 @@ fun scheduleSmsInbox(context: Context) {
     if (inboxObserver == null && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED) {
         val appContext = context.applicationContext
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) { enqueueSmsInboxUpload(appContext) }
+            // Fires for every SMS database change (reads, OTPs, deletions); coalesce bursts into one run.
+            override fun onChange(selfChange: Boolean) { enqueueSmsInboxUpload(appContext, OBSERVER_DEBOUNCE_SECONDS) }
         }
         try {
             appContext.contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
@@ -144,12 +190,15 @@ fun scheduleSmsInbox(context: Context) {
     val work = WorkManager.getInstance(context)
     val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
     work.enqueueUniquePeriodicWork("sms_inbox_upload", ExistingPeriodicWorkPolicy.UPDATE,
-        PeriodicWorkRequestBuilder<SmsInboxWorker>(15, TimeUnit.MINUTES).setConstraints(constraints).build())
+        PeriodicWorkRequestBuilder<SmsInboxWorker>(30, TimeUnit.MINUTES).setConstraints(constraints).build())
     enqueueSmsInboxUpload(context)
 }
 
-private fun enqueueSmsInboxUpload(context: Context) {
+private const val OBSERVER_DEBOUNCE_SECONDS = 20L
+
+private fun enqueueSmsInboxUpload(context: Context, delaySeconds: Long = 0L) {
     val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-    WorkManager.getInstance(context).enqueueUniqueWork("sms_inbox_upload_now", ExistingWorkPolicy.KEEP,
-        OneTimeWorkRequestBuilder<SmsInboxWorker>().setConstraints(constraints).build())
+    // REPLACE restarts the delay, so a burst of SMS database changes leads to a single upload.
+    WorkManager.getInstance(context).enqueueUniqueWork("sms_inbox_upload_now", ExistingWorkPolicy.REPLACE,
+        OneTimeWorkRequestBuilder<SmsInboxWorker>().setConstraints(constraints).setInitialDelay(delaySeconds, TimeUnit.SECONDS).build())
 }
