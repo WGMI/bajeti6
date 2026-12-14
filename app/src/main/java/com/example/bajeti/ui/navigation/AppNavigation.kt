@@ -39,8 +39,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import com.clerk.api.Clerk
 import com.clerk.api.network.serialization.ClerkResult
 import com.example.bajeti.auth.AppAuthState
@@ -70,7 +68,6 @@ import com.example.bajeti.ui.screens.TrendsScreen
 import com.example.bajeti.ui.screens.VoiceTransactionSheet
 import com.example.bajeti.ui.theme.TealPrimary
 import com.example.bajeti.widget.enqueueWidgetRefresh
-import com.example.bajeti.widget.WidgetRefreshWorker
 import kotlinx.coroutines.launch
 
 private sealed class NavRoute(val route: String) {
@@ -103,9 +100,7 @@ fun AppNavigation(authViewModel: AuthViewModel = viewModel()) {
 
     LaunchedEffect(authState) {
         if (authState != AppAuthState.Loading) {
-            WorkManager.getInstance(appContext).enqueue(
-                OneTimeWorkRequestBuilder<WidgetRefreshWorker>().build(),
-            )
+            enqueueWidgetRefresh(appContext)
         }
     }
 

@@ -166,7 +166,8 @@ class BajetiWidgetReceiver : GlanceAppWidgetReceiver() {
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             "bajeti_widget_refresh",
             ExistingPeriodicWorkPolicy.UPDATE,
-            PeriodicWorkRequestBuilder<WidgetRefreshWorker>(15, TimeUnit.MINUTES).build(),
+            // Fallback only: the SMS inbox worker and in-app saves refresh the widget when data changes.
+            PeriodicWorkRequestBuilder<WidgetRefreshWorker>(60, TimeUnit.MINUTES).build(),
         )
     }
 }

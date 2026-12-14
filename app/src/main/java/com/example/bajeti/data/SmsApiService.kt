@@ -14,7 +14,7 @@ interface SmsApiService {
     suspend fun uploadInbox(@Header("Authorization") authorization: String, @Body request: InboxUploadRequest): InboxUploadResponse
 
     @GET("api/sms/inbox/state")
-    suspend fun inboxState(@Header("Authorization") authorization: String): InboxStateResponse
+    suspend fun inboxState(@Header("Authorization") authorization: String, @Query("since") since: String? = null): InboxStateResponse
 
     @GET("api/sms/inbox")
     suspend fun pendingSummary(@Header("Authorization") authorization: String, @Query("month") month: String, @Query("summary") summary: Int = 1): InboxSummaryResponse
