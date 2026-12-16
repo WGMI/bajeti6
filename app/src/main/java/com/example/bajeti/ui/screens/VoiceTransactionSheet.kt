@@ -67,7 +67,9 @@ import androidx.core.content.ContextCompat
 import com.clerk.api.Clerk
 import com.clerk.api.network.serialization.ClerkResult
 import com.example.bajeti.data.ApiClient
+import com.example.bajeti.data.createTransactionOnce
 import com.example.bajeti.data.CreateTransactionRequest
+import com.example.bajeti.data.newClientIdempotencyKey
 import com.example.bajeti.data.SmsCategory
 import com.example.bajeti.data.apiErrorMessage
 import com.example.bajeti.ui.theme.AppBackground
@@ -233,8 +235,9 @@ fun VoiceTransactionSheet(
     val draft = remember(transcript, categories) {
         parseVoiceDraft(transcript, categories)
     }
+    // A new key per parsed draft, so re-tapping Save on the same draft can't duplicate it.
     val voiceRequest = remember(draft, transcript) {
-        draft?.toCreateRequest(notes = transcript)
+        draft?.toCreateRequest(notes = transcript)?.copy(idempotencyKey = newClientIdempotencyKey())
     }
 
     ModalBottomSheet(
@@ -382,7 +385,7 @@ fun VoiceTransactionSheet(
                                     is ClerkResult.Success -> result.value
                                     else -> null
                                 } ?: kotlin.error("Not authenticated")
-                                val response = ApiClient.smsApi.createTransaction(
+                                val response = ApiClient.smsApi.createTransactionOnce(
                                     "Bearer $token",
                                     request,
                                 )

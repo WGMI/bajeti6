@@ -233,8 +233,18 @@ data class DeleteUserAccountResponse(
     val ok: Boolean,
 )
 
+/**
+ * Retries server errors and network failures, but only for requests that are safe to send twice:
+ * everything except POST, plus POSTs that carry an [IDEMPOTENCY_KEY_HEADER]. A POST without a
+ * key may already have been applied when its response was lost, so resending it could duplicate
+ * data (for example a transaction).
+ */
 private class RetryInterceptor(private val maxAttempts: Int = 3) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val retryable = request.method != "POST" || request.header(IDEMPOTENCY_KEY_HEADER) != null
+        if (!retryable) return chain.proceed(request)
+
         var attempt = 0
         var lastResponse: Response? = null
         while (attempt < maxAttempts) {
@@ -244,8 +254,12 @@ private class RetryInterceptor(private val maxAttempts: Int = 3) : Interceptor {
                 Thread.sleep(1000L shl (attempt - 1)) // 1s, 2s
             }
             try {
-                val response = chain.proceed(chain.request())
+                val response = chain.proceed(request)
                 if (response.code < 500) return response
+                // The database is down: retrying in a couple of seconds won't help and adds load.
+                if (response.code == 503 && response.peekBody(4096).string().contains("DB_UNAVAILABLE")) {
+                    return response
+                }
                 lastResponse = response
             } catch (e: IOException) {
                 if (attempt == maxAttempts - 1) throw e

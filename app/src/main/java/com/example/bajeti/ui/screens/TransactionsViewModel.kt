@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.clerk.api.Clerk
 import com.clerk.api.network.serialization.ClerkResult
 import com.example.bajeti.data.ApiClient
+import com.example.bajeti.data.createTransactionOnce
 import com.example.bajeti.data.apiErrorMessage
 import com.example.bajeti.data.CreateTransactionRequest
 import com.example.bajeti.data.Transaction
@@ -107,7 +108,7 @@ class TransactionsViewModel(application: Application) : AndroidViewModel(applica
             try {
                 val token = getJwtToken() ?: error("Not authenticated")
                 val auth = "Bearer $token"
-                val response = ApiClient.smsApi.createTransaction(auth, request)
+                val response = ApiClient.smsApi.createTransactionOnce(auth, request)
                 if (response.status == "duplicate") {
                     onDone(false, response.message ?: "This transaction is already saved.")
                     return@launch

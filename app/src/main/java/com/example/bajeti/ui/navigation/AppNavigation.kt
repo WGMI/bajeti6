@@ -45,6 +45,7 @@ import com.example.bajeti.auth.AppAuthState
 import com.example.bajeti.auth.AuthScreenState
 import com.example.bajeti.auth.AuthViewModel
 import com.example.bajeti.data.ApiClient
+import com.example.bajeti.data.createTransactionOnce
 import com.example.bajeti.data.CreateTransactionRequest
 import com.example.bajeti.data.apiErrorMessage
 import com.example.bajeti.ui.screens.AccountsScreen
@@ -205,7 +206,7 @@ private fun MainScreen(startDestination: String = BottomTab.Overview.route) {
                             is ClerkResult.Success -> result.value
                             else -> null
                         } ?: kotlin.error("Not authenticated")
-                        val response = ApiClient.smsApi.createTransaction("Bearer $token", request)
+                        val response = ApiClient.smsApi.createTransactionOnce("Bearer $token", request)
                         if (response.status == "duplicate") {
                             voiceDraftSaveError = response.message ?: "This transaction is already saved."
                         } else {

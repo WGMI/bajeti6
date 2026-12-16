@@ -10,6 +10,7 @@ import com.clerk.api.Clerk
 import com.clerk.api.network.serialization.ClerkResult
 import com.example.bajeti.data.Account
 import com.example.bajeti.data.ApiClient
+import com.example.bajeti.data.createTransactionOnce
 import com.example.bajeti.data.apiErrorMessage
 import com.example.bajeti.data.canSaveTransferPreview
 import com.example.bajeti.data.CreateTransactionRequest
@@ -354,7 +355,7 @@ class SenderDetailViewModel(
                         ?: senderAccountId,
                     toAccountId = ready.editedToAccountId ?: ready.preview.toAccountId,
                 )
-                val saved = ApiClient.smsApi.createTransaction(
+                val saved = ApiClient.smsApi.createTransactionOnce(
                     authorization = "Bearer $token",
                     request = CreateTransactionRequest(
                         amount = amount,

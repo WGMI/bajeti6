@@ -39,9 +39,11 @@ interface SmsApiService {
         @Header("Authorization") authorization: String,
     ): List<SmsCategory>
 
+    /** Use [createTransactionOnce] instead: it guarantees a key so retries can't duplicate. */
     @POST("api/transactions")
     suspend fun createTransaction(
         @Header("Authorization") authorization: String,
+        @Header(IDEMPOTENCY_KEY_HEADER) idempotencyKey: String,
         @Body request: CreateTransactionRequest,
     ): CreateTransactionResponse
 

@@ -76,6 +76,7 @@ import com.example.bajeti.data.Account
 import com.example.bajeti.data.ApiClient
 import com.example.bajeti.data.CreateCategoryRequest
 import com.example.bajeti.data.CreateTransactionRequest
+import com.example.bajeti.data.newClientIdempotencyKey
 import com.example.bajeti.data.SmsCategory
 import com.example.bajeti.data.SmsPreviewRequest
 import com.example.bajeti.data.apiErrorMessage
@@ -195,6 +196,12 @@ internal fun TransactionFormDialog(
             }
         )
     }
+    // Same key while the form is unchanged, so tapping Save again after a lost response
+    // returns the saved row instead of creating a second one. Any edit gets a new key.
+    val formIdempotencyKey = remember(
+        amount, type, notes, date, selectedCategoryId, transactionCharges,
+        selectedAccountId, selectedFromAccountId, selectedToAccountId,
+    ) { newClientIdempotencyKey() }
     var showAccountPicker by remember { mutableStateOf(false) }
     var showFromAccountPicker by remember { mutableStateOf(false) }
     var showToAccountPicker by remember { mutableStateOf(false) }
@@ -768,7 +775,7 @@ internal fun TransactionFormDialog(
                                         notes = notes,
                                         smsMessage = smsMessage,
                                         type = type,
-                                        idempotencyKey = smsIdempotencyKey,
+                                        idempotencyKey = smsIdempotencyKey ?: formIdempotencyKey,
                                         transactionCharges = if (type != "transfer") charges else null,
                                         accountId = accountFields.accountId,
                                         fromAccountId = accountFields.fromAccountId,
